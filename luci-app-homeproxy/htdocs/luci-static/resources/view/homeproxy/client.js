@@ -181,6 +181,16 @@ return view.extend({
 					String.format('[%s]', nodeaddr) : nodeaddr) + ':' + nodeport));
 		});
 
+		/* Reusable node groups, selectable from the routing rules */
+		let node_groups = {};
+		uci.sections(data[0], 'group', (res) => {
+			if (!res.label)
+				return;
+
+			node_groups[res.label] = res.label +
+				((res.enabled === '0') ? ' (' + _('disabled') + ')' : '');
+		});
+
 		m = new form.Map('homeproxy', _('HomeProxy'),
 			_('The modern ImmortalWrt proxy platform for ARM64/AMD64. Powered by Hiddify-Core'));
 
@@ -508,6 +518,8 @@ return view.extend({
 		so.value('tailscale', _('[Tailscale] Tailscale'));
 		for (let i in proxy_nodes)
 			so.value(i, proxy_nodes[i]);
+		for (let g in node_groups)
+			so.value('group:' + g, _('Node group') + ': ' + node_groups[g]);
 		so.default = 'main-out';
 		so.rmempty = false;
 		so.editable = true;
@@ -595,6 +607,99 @@ return view.extend({
 		so.modalonly = true;
 		so.retain = true;
 		/* Application routing end */
+
+		/* Node groups start */
+		s.tab('node_groups', _('Node Groups'));
+		o = s.taboption('node_groups', form.SectionValue, '_node_groups', form.GridSection, 'group');
+
+		ss = o.subsection;
+		ss.addremove = true;
+		ss.anonymous = true;
+		ss.sortable = true;
+		ss.nodescriptions = true;
+
+		so = ss.option(form.Flag, 'enabled', _('Enable'));
+		so.default = so.enabled;
+		so.rmempty = false;
+		so.editable = true;
+
+		so = ss.option(form.Value, 'label', _('Group name'),
+			_('Reusable node group. Routing rules can select it directly, so its members are maintained in one place only.'));
+		so.rmempty = false;
+		so.retain = true;
+
+		so = ss.option(form.ListValue, 'group_type', _('Strategy'),
+			_('How the members of this group are used.'));
+		so.value('urltest', _('URLTest'));
+		so.value('fallback', _('Fallback'));
+		so.value('balancer', _('Balancer'));
+		so.default = 'urltest';
+		so.rmempty = false;
+		so.editable = true;
+
+		so = ss.option(hp.CBIStaticList, 'nodes', _('Nodes'),
+			_('Nodes belonging to this group.'));
+		for (let i in proxy_nodes)
+			so.value(i, proxy_nodes[i]);
+		so.rmempty = false;
+		so.modalonly = true;
+		so.retain = true;
+
+		so = ss.option(form.Value, 'urltest_interval', _('Test interval'),
+			_('The test interval in seconds.'));
+		so.datatype = 'uinteger';
+		so.placeholder = '120';
+		so.depends('group_type', 'urltest');
+		so.modalonly = true;
+		so.retain = true;
+
+		so = ss.option(form.Value, 'urltest_tolerance', _('Test tolerance'),
+			_('The test tolerance in milliseconds.'));
+		so.datatype = 'uinteger';
+		so.placeholder = '40';
+		so.depends('group_type', 'urltest');
+		so.modalonly = true;
+		so.retain = true;
+
+		so = ss.option(form.Flag, 'urltest_failover', _('Failover mode'),
+			_('Keep the selected node until it fails instead of always switching to the fastest one.'));
+		so.default = so.disabled;
+		so.depends('group_type', 'urltest');
+		so.modalonly = true;
+		so.retain = true;
+
+		so = ss.option(form.Flag, 'urltest_interrupt_exist_connections', _('Interrupt existing connections'));
+		so.default = so.disabled;
+		so.depends('group_type', 'urltest');
+		so.modalonly = true;
+		so.retain = true;
+
+		so = ss.option(form.Value, 'fallback_blacklist_timeout', _('Blacklist timeout'),
+			_('How long a failed node is skipped, in seconds.'));
+		so.datatype = 'uinteger';
+		so.placeholder = '300';
+		so.depends('group_type', 'fallback');
+		so.modalonly = true;
+		so.retain = true;
+
+		so = ss.option(form.ListValue, 'balancer_strategy', _('Strategy'),
+			_('How a node is picked for a new connection.'));
+		so.value('round-robin', _('Round-robin'));
+		so.value('lowest-delay', _('Lowest delay'));
+		so.value('consistent-hashing', _('Consistent hashing'));
+		so.value('sticky-sessions', _('Sticky sessions'));
+		so.value('pool', _('Pool'));
+		so.default = 'round-robin';
+		so.depends('group_type', 'balancer');
+		so.modalonly = true;
+		so.retain = true;
+
+		so = ss.option(form.Flag, 'balancer_interrupt_exist_connections', _('Interrupt existing connections'));
+		so.default = so.disabled;
+		so.depends('group_type', 'balancer');
+		so.modalonly = true;
+		so.retain = true;
+		/* Node groups end */
 
 		/* Dashboard settings start */
 		s.tab('dashboard', _('Dashboard'));

@@ -168,6 +168,19 @@ export function reconcileUrltestNodes(uci, config, logger) {
 	const mainFallbackNodes = reconcileList('config', 'main_fallback_nodes');
 	const mainBalancerNodes = reconcileList('config', 'main_balancer_nodes');
 
+	/* reusable node groups: prune stale members and remember the empty ones */
+	const emptyGroups = {};
+	uci.foreach(config, 'group', (section) => {
+		const label = trim(section.label || '');
+		const members = reconcileList(section['.name'], 'nodes');
+
+		if (!length(label))
+			return;
+
+		if (section.enabled === '0' || !length(members))
+			emptyGroups[label] = true;
+	});
+
 	/* application routing rules */
 	uci.foreach(config, 'app_rule', (section) => {
 		const available = reconcileList(section['.name'], 'urltest_nodes');
@@ -184,6 +197,19 @@ export function reconcileUrltestNodes(uci, config, logger) {
 			uci.set(config, section['.name'], 'node', 'main-out');
 			changed = true;
 			log(sprintf('Routing rule "%s" has no node left; falling back to the main node.', label));
+			return;
+		}
+
+		/* a reusable node group is referenced as group:<label> */
+		if (length(node) > 6 && substr(node, 0, 6) === 'group:') {
+			const group_label = substr(node, 6);
+
+			if (emptyGroups[group_label]) {
+				uci.set(config, section['.name'], 'node', 'main-out');
+				changed = true;
+				log(sprintf('Routing rule "%s" node group "%s" is empty or gone; falling back to the main node.', label, group_label));
+			}
+
 			return;
 		}
 

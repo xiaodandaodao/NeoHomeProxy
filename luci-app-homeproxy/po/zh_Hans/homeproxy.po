@@ -4056,3 +4056,35 @@ msgstr "会替换固定 uTLS 指纹自带的填充扩展；没有固定指纹时
 #: htdocs/luci-static/resources/view/homeproxy/node.js
 msgid "number or range"
 msgstr "数字或范围"
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js
+msgid "disabled"
+msgstr "已禁用"
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js
+msgid "Node group"
+msgstr "节点组"
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js
+msgid "Node Groups"
+msgstr "节点组"
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js
+msgid "Group name"
+msgstr "组名称"
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js
+msgid "Reusable node group. Routing rules can select it directly, so its members are maintained in one place only."
+msgstr "可复用的节点组。分流规则可直接选用该组，成员只需在此维护一份。"
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js
+msgid "How the members of this group are used."
+msgstr "组内成员的使用方式。"
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js
+msgid "Nodes belonging to this group."
+msgstr "属于该组的节点。"
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js
+msgid "How long a failed node is skipped, in seconds."
+msgstr "节点失败后被跳过的时长（秒）。"

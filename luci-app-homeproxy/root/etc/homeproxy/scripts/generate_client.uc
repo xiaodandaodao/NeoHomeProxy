@@ -34,6 +34,7 @@ const uciinfra = 'infra',
 
 const ucinode = 'node';
 const uciapprule = 'app_rule';
+const ucigroup = 'group';
 
 /* Rule sets used by the application based routing rules */
 const app_rule_urls = {
@@ -143,6 +144,19 @@ const main_balancer_nodes = normalizeList(uci.get(uciconfig, ucimain, 'main_bala
 
 if (main_node === 'balancer' && !length(main_balancer_nodes))
 	main_node = 'nil';
+
+/*
+ * Named node groups are reusable outbounds shared by several application
+ * rules, so one member list is maintained in a single place. The rules
+ * reference them by label as group:<label>.
+ */
+const node_group_sections = {};
+uci.foreach(uciconfig, ucigroup, (section) => {
+	const label = trim(section.label || '');
+
+	if (!isEmpty(label) && section.enabled !== '0')
+		node_group_sections[label] = section['.name'];
+});
 
 dns_server = dns_server_list('dns_server');
 if (!length(dns_server) && !isEmpty(wan_dns))
@@ -1151,9 +1165,74 @@ function app_rule_label(cfg) {
 	return name + '-' + cfg['.name'];
 }
 
+/*
+ * A named node group is generated on demand: only the groups referenced by an
+ * enabled routing rule become outbounds. The strategy matches the main node
+ * (urltest / fallback / balancer) so a group behaves like a second main node.
+ */
+function node_group_outbound(label) {
+	const section = node_group_sections[label];
+
+	if (isEmpty(section))
+		return main_out_tag;
+
+	const cfg = uci.get_all(uciconfig, section) || {};
+
+	if (isEmpty(cfg['.type']) || cfg.enabled === '0')
+		return main_out_tag;
+
+	const nodes = valid_node_list(cfg.nodes);
+
+	if (!length(nodes))
+		return main_out_tag;
+
+	const tag = 'group-' + label + '-out';
+
+	if (!outbound_tag_defined(tag)) {
+		if (cfg.group_type === 'fallback') {
+			push(config.outbounds, {
+				type: 'fallback',
+				tag,
+				outbounds: map(nodes, (k) => node_out_tag(k)),
+				blacklist_timeout: strToTime(cfg.fallback_blacklist_timeout)
+			});
+		} else if (cfg.group_type === 'balancer') {
+			push(config.outbounds, {
+				type: 'balancer',
+				tag,
+				outbounds: map(nodes, (k) => node_out_tag(k)),
+				strategy: cfg.balancer_strategy || 'round-robin',
+				interrupt_exist_connections: strToBool(cfg.balancer_interrupt_exist_connections)
+			});
+		} else {
+			const interval = cfg.urltest_interval || '120';
+
+			push(config.outbounds, {
+				type: 'urltest',
+				tag,
+				outbounds: map(nodes, (k) => node_out_tag(k)),
+				interval: strToTime(interval),
+				tolerance: strToInt(cfg.urltest_tolerance),
+				mode: strToBool(cfg.urltest_failover) ? 'failover' : null,
+				interrupt_exist_connections: strToBool(cfg.urltest_interrupt_exist_connections),
+				idle_timeout: (strToInt(interval) > 1800) ? `${interval * 2}s` : null
+			});
+		}
+	}
+
+	for (let id in nodes)
+		add_node_outbound(id);
+
+	return tag;
+}
+
 /* Resolve the outbound an application rule should use */
 function app_rule_outbound(cfg) {
 	const node = cfg.node || 'main-out';
+
+	/* a reusable node group is referenced as group:<label> */
+	if (length(node) > 6 && substr(node, 0, 6) === 'group:')
+		return node_group_outbound(substr(node, 6));
 
 	switch (node) {
 	case 'main-out':
