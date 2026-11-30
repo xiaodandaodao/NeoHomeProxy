@@ -14,14 +14,16 @@ OpenWrt 上的透明代理管理界面，内核为 [hiddify-core](https://github
 
 ## 安装
 
-从 [Releases](https://github.com/xiaodandaodao/NeoHomeProxy/releases) 下载对应架构的 `hiddify-core` 与 `luci-app-homeproxy`：
+从 [Releases](https://github.com/xiaodandaodao/NeoHomeProxy/releases) 下载对应架构的 `hiddify-core`、`luci-app-homeproxy` 与中文语言包：
 
 ```sh
-opkg install hiddify-core_*.ipk luci-app-homeproxy_*.ipk
+opkg install hiddify-core_*.ipk luci-app-homeproxy_*.ipk luci-i18n-homeproxy-zh-cn_*.ipk
 rm -f /tmp/luci-indexcache*; rm -rf /tmp/luci-modulecache/; killall -HUP rpcd
 ```
 
-apk 系统用 `apk add --allow-untrusted hiddify-core_*.apk luci-app-homeproxy_*.apk`。
+apk 系统把 `opkg install` 换成 `apk add --allow-untrusted`。
+
+界面是英文时，在「系统 → 系统 → 语言和界面」选中文，或 `uci set luci.main.lang='zh_cn'; uci commit luci`。
 
 ## 节点组
 
