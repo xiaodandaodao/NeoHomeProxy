@@ -1,11 +1,38 @@
-## 增强
+# NeoHomeProxy
 
-- **URLTest 组**：按测速结果自动选择，可设测速间隔、容差与 failover 模式
-- **故障转移组**：按顺序尝试节点，当前节点不可用后自动切到下一个，可设黑名单超时
-- **负载均衡组**：支持轮询、最低延迟、一致性哈希、会话保持、固定槽位五种策略
-- **DNS 分组**：主 DNS 与国内 DNS 各成一组，均可配置多个服务器，组内可选并行 / 顺序 / 最快 / 稳定四种策略
-- **分流规则**：按服务单独指定出口，内置 YouTube、TikTok、Telegram、Twitter/X、Google、Cloudflare、GitHub、AI 服务等预设，也可自定义；每条规则可单独选择主节点、独立 URLTest、故障转移、负载均衡、指定节点、直连或拒绝，并同步为该规则的域名选用对应 DNS；支持拖动排序与单条启停，按顺序匹配
-- **节点组**：把常用节点集合定义成具名、可复用的组（URLTest / 故障转移 / 负载均衡三种策略），分流规则直接按组名选用，同一批成员只需维护一份；组内成员被删除或组变空时，引用它的规则自动回到主节点
-- **XHTTP 支持**：新一代 Xray 传输方式
-- **Tailscale**：可作为出口节点，支持自建控制端（Headscale）、exit node、路由宣告与接受、登录状态查看
-- **sing-box 面板**：内置 Dashboard
+OpenWrt 上的透明代理管理界面，内核为 [hiddify-core](https://github.com/hiddify/hiddify-core)，
+在 [XiaoHaiSly/luci-app-homeproxy](https://github.com/XiaoHaiSly/luci-app-homeproxy) 基础上增加**可复用的节点组**。
+
+## 特性
+
+- **节点组**：把常用节点定义成具名组（URLTest / 故障转移 / 负载均衡），分流规则按组引用，成员只需维护一份
+- **分流规则**：内置 YouTube、TikTok、Telegram、X、Google、Cloudflare、GitHub、AI 服务等预设，可自定义、拖动排序、单条启停
+- **DNS**：多个服务器组成一组，支持并行 / 顺序 / 最快 / 稳定四种策略
+- **出站**：URLTest、故障转移、负载均衡、指定节点、Tailscale
+- **传输**：XHTTP、anytls、VLESS encryption 等
+- **TUN 透明代理**，内置 Dashboard
+
+## 安装
+
+从 [Releases](https://github.com/xiaodandaodao/NeoHomeProxy/releases) 下载对应架构的 `hiddify-core` 与 `luci-app-homeproxy`：
+
+```sh
+opkg install hiddify-core_*.ipk luci-app-homeproxy_*.ipk
+rm -f /tmp/luci-indexcache*; rm -rf /tmp/luci-modulecache/; killall -HUP rpcd
+```
+
+apk 系统用 `apk add --allow-untrusted hiddify-core_*.apk luci-app-homeproxy_*.apk`。
+
+## 节点组
+
+1. 客户端设置 → **节点组** → 添加：填组名、选策略、勾选成员
+2. 分流规则 → 出口选 `节点组: <组名>`
+3. 组内节点失效会自动剔除；组为空时，引用它的规则回到主节点
+
+每个被引用的组生成一个共享出站 `group-<组名>-out`。**改名需同步修改引用它的规则**。
+
+## 说明
+
+相对上游的差异集中在节点组，其余功能与界面保持一致。内核随本仓库一并发布，无需另装 sing-box。
+
+以 GPL-2.0 发布，详见 [LICENSE](LICENSE)。
