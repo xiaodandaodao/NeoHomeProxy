@@ -1,14 +1,21 @@
 #!/usr/bin/ucode
+/*
+ * SPDX-License-Identifier: GPL-2.0-only
+ *
+ * Copyright (C) 2023 ImmortalWrt.org
+ */
 
 'use strict';
 
+import { writefile } from 'fs';
 import { cursor } from 'uci';
 
 import {
-	isEmpty, strToBool, strToInt, strToTime,
-	removeBlankAttrs, atomicWrite, xhttpPadding, parseHeaderList, HP_DIR, RUN_DIR
+	isEmpty, parseHeaderList, rangeValue, strToBool, strToInt, strToTime,
+	removeBlankAttrs, xhttpPadding, HP_DIR, RUN_DIR
 } from 'homeproxy';
 
+/* UCI config start */
 const uci = cursor();
 
 const uciconfig = 'homeproxy';
@@ -17,50 +24,23 @@ uci.load(uciconfig);
 const uciserver = 'server';
 
 const log_level = uci.get(uciconfig, uciserver, 'log_level') || 'warn';
-
+/* UCI config end */
 
 const config = {};
 
+/* Log */
 config.log = {
 	disabled: false,
 	level: log_level,
-	output: RUN_DIR + '/sing-box-s.log',
+	output: RUN_DIR + '/hiddify-core-s.log',
 	timestamp: true
 };
 
 config.inbounds = [];
-config.certificate_providers = [];
 
 uci.foreach(uciconfig, uciserver, (cfg) => {
 	if (cfg.enabled !== '1')
 		return;
-
-	let acme_tag = (cfg.tls === '1' && cfg.tls_acme === '1') ? 'cfg-' + cfg['.name'] + '-acme' : null;
-	if (acme_tag)
-		push(config.certificate_providers, {
-			type: 'acme',
-			tag: acme_tag,
-			domain: cfg.tls_acme_domain,
-			data_directory: HP_DIR + '/certs',
-			default_server_name: cfg.tls_acme_dsn,
-			email: cfg.tls_acme_email,
-			provider: cfg.tls_acme_provider,
-			disable_http_challenge: strToBool(cfg.tls_acme_dhc),
-			disable_tls_alpn_challenge: strToBool(cfg.tls_acme_dtac),
-			alternative_http_port: strToInt(cfg.tls_acme_ahp),
-			alternative_tls_port: strToInt(cfg.tls_acme_atp),
-			external_account: (cfg.tls_acme_external_account === '1') ? {
-				key_id: cfg.tls_acme_ea_keyid,
-				mac_key: cfg.tls_acme_ea_mackey
-			} : null,
-			dns01_challenge: (cfg.tls_dns01_challenge === '1') ? {
-				provider: cfg.tls_dns01_provider,
-				access_key_id: cfg.tls_dns01_ali_akid,
-				access_key_secret: cfg.tls_dns01_ali_aksec,
-				region_id: cfg.tls_dns01_ali_rid,
-				api_token: cfg.tls_dns01_cf_api_token
-			} : null
-		});
 
 	push(config.inbounds, {
 		type: cfg.type,
@@ -76,41 +56,48 @@ uci.foreach(uciconfig, uciserver, (cfg) => {
 		udp_timeout: strToTime(cfg.udp_timeout),
 		network: cfg.network,
 
+		/* AnyTLS */
 		padding_scheme: cfg.anytls_padding_scheme,
 
+		/* Hysteria */
 		up_mbps: strToInt(cfg.hysteria_up_mbps),
 		down_mbps: strToInt(cfg.hysteria_down_mbps),
 		obfs: cfg.hysteria_obfs_type ? {
 			type: cfg.hysteria_obfs_type,
 			password: cfg.hysteria_obfs_password
 		} : cfg.hysteria_obfs_password,
-		stream_receive_window: strToInt(cfg.hysteria_recv_window_conn),
-		connection_receive_window: strToInt(cfg.hysteria_recv_window_client),
-		max_concurrent_streams: strToInt(cfg.hysteria_max_conn_client),
-		disable_path_mtu_discovery: strToBool(cfg.hysteria_disable_mtu_discovery),
+		recv_window_conn: strToInt(cfg.hysteria_recv_window_conn),
+		recv_window_client: strToInt(cfg.hysteria_recv_window_client),
+		max_conn_client: strToInt(cfg.hysteria_max_conn_client),
+		disable_mtu_discovery: strToBool(cfg.hysteria_disable_mtu_discovery),
 		ignore_client_bandwidth: strToBool(cfg.hysteria_ignore_client_bandwidth),
 		masquerade: cfg.hysteria_masquerade,
 
+		/* Shadowsocks */
 		method: (cfg.type === 'shadowsocks') ? cfg.shadowsocks_encrypt_method : null,
 		password: (cfg.type in ['shadowsocks', 'shadowtls']) ? cfg.password : null,
-		decryption: (cfg.type === 'vless') ? (cfg.vless_decryption || null) : null,
 
+		/* Tuic */
 		congestion_control: cfg.tuic_congestion_control,
 		auth_timeout: strToTime(cfg.tuic_auth_timeout),
 		zero_rtt_handshake: strToBool(cfg.tuic_enable_zero_rtt),
 		heartbeat: strToTime(cfg.tuic_heartbeat),
 
+		/* AnyTLS / HTTP / Hysteria (2) / Mixed / Socks / Trojan / Tuic / VLESS / VMess */
 		users: (cfg.type !== 'shadowsocks') ? [
 			{
 				name: !(cfg.type in ['http', 'mixed', 'naive', 'socks']) ? 'cfg-' + cfg['.name'] + '-server' : null,
 				username: cfg.username,
 				password: cfg.password,
 
+				/* Hysteria */
 				auth: (cfg.hysteria_auth_type === 'base64') ? cfg.hysteria_auth_payload : null,
 				auth_str: (cfg.hysteria_auth_type === 'string') ? cfg.hysteria_auth_payload : null,
 
+				/* Tuic */
 				uuid: cfg.uuid,
 
+				/* VLESS / VMess */
 				flow: cfg.vless_flow,
 				alterId: strToInt(cfg.vmess_alterid)
 			}
@@ -135,10 +122,34 @@ uci.foreach(uciconfig, uciserver, (cfg) => {
 			cipher_suites: cfg.tls_cipher_suites,
 			certificate_path: cfg.tls_cert_path,
 			key_path: cfg.tls_key_path,
-			certificate_provider: acme_tag,
+			/* sing-box 1.14 deprecates inline acme, use a certificate provider */
+			certificate_provider: (cfg.tls_acme === '1') ? {
+				type: 'acme',
+				domain: cfg.tls_acme_domain,
+				data_directory: HP_DIR + '/certs',
+				default_server_name: cfg.tls_acme_dsn,
+				email: cfg.tls_acme_email,
+				provider: cfg.tls_acme_provider,
+				disable_http_challenge: strToBool(cfg.tls_acme_dhc),
+				disable_tls_alpn_challenge: (cfg.tls_acme_dtac),
+				alternative_http_port: strToInt(cfg.tls_acme_ahp),
+				alternative_tls_port: strToInt(cfg.tls_acme_atp),
+				external_account: (cfg.tls_acme_external_account === '1') ? {
+					key_id: cfg.tls_acme_ea_keyid,
+					mac_key: cfg.tls_acme_ea_mackey
+				} : null,
+				dns01_challenge: (cfg.tls_dns01_challenge === '1') ? {
+					provider: cfg.tls_dns01_provider,
+					access_key_id: cfg.tls_dns01_ali_akid,
+					access_key_secret: cfg.tls_dns01_ali_aksec,
+					region_id: cfg.tls_dns01_ali_rid,
+					api_token: cfg.tls_dns01_cf_api_token
+				} : null
+			} : null,
 			ech: (cfg.tls_ech_key) ? {
 				enabled: true,
 				key: split(cfg.tls_ech_key, '\n'),
+				// config: split(cfg.tls_ech_config, '\n')
 			} : null,
 			reality: (cfg.tls_reality === '1') ? {
 				enabled: true,
@@ -172,13 +183,9 @@ uci.foreach(uciconfig, uciserver, (cfg) => {
 				mode: is_xhttp ? (cfg.xhttp_mode || null) : null,
 				x_padding_bytes: is_xhttp ? xhttpPadding(cfg.xhttp_padding_bytes) : null,
 				no_sse_header: is_xhttp ? strToBool(cfg.xhttp_no_sse_header) : null,
-				sc_max_each_post_bytes: is_xhttp ? strToInt(cfg.xhttp_sc_max_each_post_bytes) : null,
+				sc_max_each_post_bytes: is_xhttp ? rangeValue(cfg.xhttp_sc_max_each_post_bytes) : null,
 				sc_max_buffered_posts: is_xhttp ? strToInt(cfg.xhttp_sc_max_buffered_posts) : null,
 				sc_stream_up_server_secs: is_xhttp ? cfg.xhttp_sc_stream_up_server_secs : null,
-				server_max_header_bytes: is_xhttp ? strToInt(cfg.xhttp_server_max_header_bytes) : null,
-				trusted_x_forwarded_for: is_xhttp ? (cfg.xhttp_trusted_x_forwarded_for || null) : null,
-				congestion_controller: is_xhttp ? (cfg.xhttp_congestion_controller || null) : null,
-				cwnd: is_xhttp ? strToInt(cfg.xhttp_cwnd) : null,
 
 				x_padding_obfs_mode: is_xhttp ? strToBool(cfg.xhttp_x_padding_obfs_mode) : null,
 				x_padding_placement: is_xhttp ? (cfg.xhttp_x_padding_placement || null) : null,
@@ -194,7 +201,7 @@ uci.foreach(uciconfig, uciserver, (cfg) => {
 
 				uplink_data_placement: is_xhttp ? (cfg.xhttp_uplink_data_placement || null) : null,
 				uplink_data_key: is_xhttp ? (cfg.xhttp_uplink_data_key || null) : null,
-				uplink_chunk_size: is_xhttp ? (cfg.xhttp_uplink_chunk_size || null) : null
+				uplink_chunk_size: is_xhttp ? strToInt(cfg.xhttp_uplink_chunk_size) : null
 			};
 		})() : null
 	});
@@ -203,8 +210,5 @@ uci.foreach(uciconfig, uciserver, (cfg) => {
 if (length(config.inbounds) === 0)
 	exit(1);
 
-if (length(config.certificate_providers) === 0)
-	config.certificate_providers = null;
-
 system('mkdir -p ' + RUN_DIR);
-atomicWrite(RUN_DIR + '/sing-box-s.json', sprintf('%.J\n', removeBlankAttrs(config)));
+writefile(RUN_DIR + '/hiddify-core-s.json', sprintf('%.J\n', removeBlankAttrs(config)));

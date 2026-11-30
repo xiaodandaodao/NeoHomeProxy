@@ -1,3 +1,9 @@
+/*
+ * SPDX-License-Identifier: GPL-2.0-only
+ *
+ * Copyright (C) 2022-2025 ImmortalWrt.org
+ */
+
 'use strict';
 'require form';
 'require fs';
@@ -20,9 +26,11 @@ function parseShareLink(uri, features) {
 	if (uri[0] && uri[1]) {
 		switch (uri[0]) {
 		case 'anytls':
+			/* https://github.com/anytls/anytls-go/blob/v0.0.8/docs/uri_scheme.md */
 			url = new URL('http://' + uri[1]);
 			params = url.searchParams;
 
+			/* Check if password exists */
 			if (!url.username)
 				return null;
 
@@ -54,9 +62,11 @@ function parseShareLink(uri, features) {
 
 			break;
 		case 'hysteria':
+			/* https://github.com/HyNetwork/hysteria/wiki/URI-Scheme */
 			url = new URL('http://' + uri[1]);
 			params = url.searchParams;
 
+			/* WeChat-Video / FakeTCP are unsupported by sing-box currently */
 			if (!features.with_quic || (params.get('protocol') && params.get('protocol') !== 'udp'))
 				return null;
 
@@ -65,7 +75,6 @@ function parseShareLink(uri, features) {
 				type: 'hysteria',
 				address: url.hostname,
 				port: url.port || '80',
-				hysteria_protocol: params.get('protocol') || 'udp',
 				hysteria_auth_type: params.get('auth') ? 'string' : null,
 				hysteria_auth_payload: params.get('auth'),
 				hysteria_obfs_password: params.get('obfsParam'),
@@ -80,6 +89,7 @@ function parseShareLink(uri, features) {
 			break;
 		case 'hysteria2':
 		case 'hy2':
+			/* https://v2.hysteria.network/docs/developers/URI-Scheme/ */
 			url = new URL('http://' + uri[1]);
 			params = url.searchParams;
 
@@ -122,6 +132,7 @@ function parseShareLink(uri, features) {
 			break;
 		case 'ss':
 			try {
+				/* "Lovely" Shadowrocket format */
 				try {
 					let suri = uri[1].split('#'), slabel = '';
 					if (suri.length <= 2) {
@@ -131,12 +142,15 @@ function parseShareLink(uri, features) {
 					}
 				} catch(e) { }
 
+				/* SIP002 format https://shadowsocks.org/guide/sip002.html */
 				url = new URL('http://' + uri[1]);
 
 				let userinfo;
 				if (url.username && url.password) {
+					/* User info encoded with URIComponent */
 					userinfo = [url.username, decodeURIComponent(url.password)];
 				} else if (url.username) {
+					/* User info encoded with base64 */
 					userinfo = hp.decodeBase64Str(decodeURIComponent(url.username)).split(':');
 					if (userinfo.length > 1)
 						userinfo = [userinfo[0], userinfo.slice(1).join(':')]
@@ -163,6 +177,7 @@ function parseShareLink(uri, features) {
 					shadowsocks_plugin_opts: plugin_opts
 				};
 			} catch(e) {
+				/* Legacy format https://github.com/shadowsocks/shadowsocks-org/commit/78ca46cd6859a4e9475953ed34a2d301454f579e */
 				uri = uri[1].split('@');
 				if (uri.length < 2)
 					return null;
@@ -180,9 +195,11 @@ function parseShareLink(uri, features) {
 
 			break;
 		case 'trojan':
+			/* https://p4gefau1t.github.io/trojan-go/developer/url/ */
 			url = new URL('http://' + uri[1]);
 			params = url.searchParams;
 
+			/* Check if password exists */
 			if (!url.username)
 				return null;
 
@@ -213,9 +230,11 @@ function parseShareLink(uri, features) {
 
 			break;
 		case 'tuic':
+			/* https://github.com/daeuniverse/dae/discussions/182 */
 			url = new URL('http://' + uri[1]);
 			params = url.searchParams;
 
+			/* Check if uuid exists */
 			if (!url.username)
 				return null;
 
@@ -235,13 +254,16 @@ function parseShareLink(uri, features) {
 
 			break;
 		case 'vless':
+			/* https://github.com/XTLS/Xray-core/discussions/716 */
 			url = new URL('http://' + uri[1]);
 			params = url.searchParams;
 
+			/* Unsupported protocol */
 			if (params.get('type') === 'kcp')
 				return null;
 			else if (params.get('type') === 'quic' && ((params.get('quicSecurity') && params.get('quicSecurity') !== 'none') || !features.with_quic))
 				return null;
+			/* Check if uuid and type exist */
 			if (!url.username || !params.get('type'))
 				return null;
 
@@ -260,8 +282,7 @@ function parseShareLink(uri, features) {
 				tls_reality_short_id: params.get('sid'),
 				tls_utls: features.with_utls ? params.get('fp') : null,
 				vless_flow: ['tls', 'reality'].includes(params.get('security')) ? params.get('flow') : null,
-				vless_encryption: (params.get('encryption') && params.get('encryption') !== 'none') ?
-					decodeURIComponent(params.get('encryption')) : null
+				vless_encryption: params.get('encryption') || null
 			};
 			switch (params.get('type')) {
 			case 'grpc':
@@ -305,8 +326,6 @@ function parseShareLink(uri, features) {
 
 				config.xhttp_method = xhttp_extra.uplinkHTTPMethod || xhttp_extra.method || params.get('method') || null;
 				config.xhttp_domain_strategy = xhttp_extra.domainStrategy || params.get('domainStrategy') || null;
-				config.xhttp_congestion_controller = xhttp_extra.congestionController || params.get('congestionController') || null;
-				config.xhttp_cwnd = xhttp_extra.cwnd || params.get('cwnd') || null;
 				if (xhttp_extra.headers) {
 					config.xhttp_headers = [];
 					for (let k in xhttp_extra.headers)
@@ -317,6 +336,9 @@ function parseShareLink(uri, features) {
 				config.xhttp_no_grpc_header = (xhttp_extra.noGRPCHeader === true || params.get('noGRPCHeader') === '1') ? '1' : null;
 				config.xhttp_sc_max_each_post_bytes = xhttp_extra.scMaxEachPostBytes || params.get('scMaxEachPostBytes') || null;
 				config.xhttp_sc_min_posts_interval_ms = xhttp_extra.scMinPostsIntervalMs || params.get('scMinPostsIntervalMs') || null;
+				config.xhttp_sc_max_buffered_posts = xhttp_extra.scMaxBufferedPosts || null;
+				config.xhttp_sc_stream_up_server_secs = xhttp_extra.scStreamUpServerSecs || null;
+				config.xhttp_no_sse_header = (xhttp_extra.noSSEHeader === true) ? '1' : null;
 
 				config.xhttp_x_padding_obfs_mode = (xhttp_extra.xPaddingObfsMode === true) ? '1' : null;
 				config.xhttp_x_padding_placement = xhttp_extra.xPaddingPlacement || null;
@@ -326,8 +348,6 @@ function parseShareLink(uri, features) {
 
 				config.xhttp_session_placement = xhttp_extra.sessionPlacement || null;
 				config.xhttp_session_key = xhttp_extra.sessionKey || null;
-				config.xhttp_session_id_table = xhttp_extra.sessionIdTable || null;
-				config.xhttp_session_id_length = xhttp_extra.sessionIdLength || null;
 
 				config.xhttp_seq_placement = xhttp_extra.seqPlacement || null;
 				config.xhttp_seq_key = xhttp_extra.seqKey || null;
@@ -345,9 +365,21 @@ function parseShareLink(uri, features) {
 					config.xhttp_download_domain_strategy = dl.domainStrategy || null;
 					config.xhttp_download_padding_bytes = dl.xPaddingBytes || null;
 					config.xhttp_download_method = dl.uplinkHTTPMethod || dl.method || null;
-					config.xhttp_download_congestion_controller = dl.congestionController || null;
-					config.xhttp_download_cwnd = dl.cwnd || null;
 					config.xhttp_download_no_grpc_header = (dl.noGRPCHeader === true) ? '1' : null;
+					config.xhttp_download_no_sse_header = (dl.noSSEHeader === true) ? '1' : null;
+					config.xhttp_download_sc_max_each_post_bytes = dl.scMaxEachPostBytes || null;
+					config.xhttp_download_sc_min_posts_interval_ms = dl.scMinPostsIntervalMs || null;
+					config.xhttp_download_sc_max_buffered_posts = dl.scMaxBufferedPosts || null;
+					config.xhttp_download_sc_stream_up_server_secs = dl.scStreamUpServerSecs || null;
+					if (dl.tlsSettings || dl.security === 'tls') {
+						config.xhttp_download_tls = '1';
+						config.xhttp_download_tls_server_name = (dl.tlsSettings && dl.tlsSettings.serverName) || null;
+						const dlAlpn = dl.tlsSettings && dl.tlsSettings.alpn;
+						config.xhttp_download_tls_alpn = !dlAlpn ? null :
+							(Array.isArray(dlAlpn) ? dlAlpn : String(dlAlpn).split(','));
+						config.xhttp_download_tls_insecure =
+							(dl.tlsSettings && (dl.tlsSettings.allowInsecure === true || dl.tlsSettings.insecure === true)) ? '1' : null;
+					}
 					if (dl.headers) {
 						config.xhttp_download_headers = [];
 						for (let k in dl.headers)
@@ -389,17 +421,24 @@ function parseShareLink(uri, features) {
 
 			break;
 		case 'vmess':
+			/* "Lovely" shadowrocket format */
 			if (uri.includes('&'))
 				return null;
 
+			/* https://github.com/2dust/v2rayN/wiki/Description-of-VMess-share-link */
 			uri = JSON.parse(hp.decodeBase64Str(uri[1]));
 
 			if (uri.v != '2')
 				return null;
+			/* Unsupported protocols */
 			else if (uri.net === 'kcp')
 				return null;
 			else if (uri.net === 'quic' && ((uri.type && uri.type !== 'none') || !features.with_quic))
 				return null;
+			/* https://www.v2fly.org/config/protocols/vmess.html#vmess-md5-%E8%AE%A4%E8%AF%81%E4%BF%A1%E6%81%AF-%E6%B7%98%E6%B1%B0%E6%9C%BA%E5%88%B6
+			 * else if (uri.aid && parseInt(uri.aid) !== 0)
+			 * 	return null;
+			 */
 
 			config = {
 				label: uri.ps,
@@ -455,10 +494,21 @@ function parseShareLink(uri, features) {
 		config.address = config.address.replace(/\[|\]/g, '');
 	}
 
+	/* Anti-DPI TLS options, not covered by the standard share link format */
+	if (config && config.tls === '1' && params) {
+		if (params.get('fragment') === '1' || params.get('fragment') === 'true')
+			config.tls_fragment = '1';
+		config.tls_fragment_fallback_delay = params.get('fragmentFallbackDelay') || null;
+		if (params.get('recordFragment') === '1' || params.get('recordFragment') === 'true')
+			config.tls_record_fragment = '1';
+		config.tls_spoof = params.get('spoof') ? decodeURIComponent(params.get('spoof')) : null;
+		config.tls_spoof_method = params.get('spoofMethod') || null;
+	}
+
 	return config;
 }
 
-function renderNodeSettings(section, data, features, main_node) {
+function renderNodeSettings(section, data, features, main_node, routing_mode) {
 	let s = section, o;
 	s.rowcolors = true;
 	s.sortable = true;
@@ -466,25 +516,27 @@ function renderNodeSettings(section, data, features, main_node) {
 	s.modaltitle = L.bind(hp.loadModalTitle, this, _('Node'), _('Add a node'), data[0]);
 	s.sectiontitle = L.bind(hp.loadDefaultLabel, this, data[0]);
 
-	o = s.option(form.Button, '_apply', _('Apply'));
-	o.editable = true;
-	o.modalonly = false;
-	o.inputstyle = 'apply';
-	o.inputtitle = function(section_id) {
-		if (main_node == section_id) {
-			this.readonly = true;
-			return _('Applied');
-		} else {
-			this.readonly = false;
-			return _('Apply');
+	if (routing_mode !== 'custom') {
+		o = s.option(form.Button, '_apply', _('Apply'));
+		o.editable = true;
+		o.modalonly = false;
+		o.inputstyle = 'apply';
+		o.inputtitle = function(section_id) {
+			if (main_node == section_id) {
+				this.readonly = true;
+				return _('Applied');
+			} else {
+				this.readonly = false;
+				return _('Apply');
+			}
 		}
-	}
-	o.onclick = function(ev, section_id) {
-		uci.set(data[0], 'config', 'main_node', section_id);
+		o.onclick = function(ev, section_id) {
+			uci.set(data[0], 'config', 'main_node', section_id);
 
-		return this.map.save(null, true).then(() => {
-			ui.changes.apply(true);
-		});
+			return this.map.save(null, true).then(() => {
+				ui.changes.apply(true);
+			});
+		}
 	}
 
 	o = s.option(form.Value, 'label', _('Label'));
@@ -561,6 +613,7 @@ function renderNodeSettings(section, data, features, main_node) {
 	}
 	o.modalonly = true;
 
+	/* Direct config */
 	o = s.option(form.ListValue, 'proxy_protocol', _('Proxy protocol'),
 		_('Write proxy protocol in the connection header.'));
 	o.value('', _('Disable'));
@@ -569,6 +622,7 @@ function renderNodeSettings(section, data, features, main_node) {
 	o.depends('type', 'direct');
 	o.modalonly = true;
 
+	/* AnyTLS config start */
 	o = s.option(form.Value, 'anytls_idle_session_check_interval', _('Idle session check interval'),
 		_('Interval checking for idle sessions, in seconds.'));
 	o.datatype = 'uinteger';
@@ -589,7 +643,9 @@ function renderNodeSettings(section, data, features, main_node) {
 	o.placeholder = '0';
 	o.depends('type', 'anytls');
 	o.modalonly = true;
+	/* AnyTLS config end */
 
+	/* Hysteria (2) config start */
 	o = s.option(form.DynamicList, 'hysteria_hopping_port', _('Hopping port'));
 	o.depends('type', 'hysteria');
 	o.depends('type', 'hysteria2');
@@ -602,13 +658,6 @@ function renderNodeSettings(section, data, features, main_node) {
 	o.placeholder = '30';
 	o.depends({'type': 'hysteria', 'hysteria_hopping_port': /[\s\S]/});
 	o.depends({'type': 'hysteria2', 'hysteria_hopping_port': /[\s\S]/});
-	o.modalonly = true;
-
-	o = s.option(form.ListValue, 'hysteria_protocol', _('Protocol'));
-	o.value('udp');
-	o.default = 'udp';
-	o.depends('type', 'hysteria');
-	o.rmempty = false;
 	o.modalonly = true;
 
 	o = s.option(form.ListValue, 'hysteria_auth_type', _('Authentication type'));
@@ -656,7 +705,7 @@ function renderNodeSettings(section, data, features, main_node) {
 	o.depends('type', 'hysteria');
 	o.modalonly = true;
 
-	o = s.option(form.Value, 'hysteria_recv_window', _('QUIC connection receive window'),
+	o = s.option(form.Value, 'hysteria_revc_window', _('QUIC connection receive window'),
 		_('The QUIC connection-level flow control window for receiving data.'));
 	o.datatype = 'uinteger';
 	o.depends('type', 'hysteria');
@@ -666,10 +715,88 @@ function renderNodeSettings(section, data, features, main_node) {
 		_('Disables Path MTU Discovery (RFC 8899). Packets will then be at most 1252 (IPv4) / 1232 (IPv6) bytes in size.'));
 	o.depends('type', 'hysteria');
 	o.modalonly = true;
+	/* Hysteria (2) config end */
+
+	/* Shadowsocks config start */
+
+	o = s.option(form.Value, 'hysteria2_hop_interval_max', _('Maximum hop interval'),
+		_('Upper bound of the randomized port hopping interval, e.g. <code>60s</code>.'));
+	o.depends({'type': 'hysteria2', 'hysteria_hopping_port': /[\s\S]/});
+	o.modalonly = true;
+
+	o = s.option(form.ListValue, 'hysteria2_bbr_profile', _('BBR profile'),
+		_('Congestion control profile used by the BBR sender.'));
+	o.value('', _('default (standard)'));
+	o.value('standard', _('standard'));
+	o.value('conservative', _('conservative'));
+	o.value('aggressive', _('aggressive'));
+	o.depends('type', 'hysteria2');
+	o.modalonly = true;
+
+	o = s.option(form.Flag, 'hysteria2_brutal_debug', _('Brutal debug'),
+		_('Log the bandwidth estimation details of the brutal congestion control.'));
+	o.depends('type', 'hysteria2');
+	o.modalonly = true;
+
+	o = s.option(form.Flag, 'hysteria2_disable_chrome_parrot', _('Disable Chrome QUIC fingerprint'),
+		_('Do not mimic the Chrome QUIC handshake.'));
+	o.depends('type', 'hysteria2');
+	o.modalonly = true;
+
+	o = s.option(form.Flag, 'hysteria2_realm', _('Realm (NAT traversal)'),
+		_('Let the server publish its address through a realm service and STUN.') +
+		'<br/>' +
+		_('The address and port above are ignored while this is enabled.'));
+	o.depends('type', 'hysteria2');
+	o.modalonly = true;
+
+	o = s.option(form.Value, 'hysteria2_realm_server_url', _('Realm server URL'),
+		_('e.g. <code>https://realm.example.com</code>.'));
+	o.depends({'type': 'hysteria2', 'hysteria2_realm': '1'});
+	o.modalonly = true;
+
+	o = s.option(form.Value, 'hysteria2_realm_token', _('Realm token'));
+	o.password = true;
+	o.depends({'type': 'hysteria2', 'hysteria2_realm': '1'});
+	o.modalonly = true;
+
+	o = s.option(form.Value, 'hysteria2_realm_id', _('Realm ID'));
+	o.depends({'type': 'hysteria2', 'hysteria2_realm': '1'});
+	o.modalonly = true;
+
+	o = s.option(form.DynamicList, 'hysteria2_realm_stun_servers', _('STUN servers'),
+		_('One STUN server per line, e.g. <code>stun.example.com:3478</code>.'));
+	o.depends({'type': 'hysteria2', 'hysteria2_realm': '1'});
+	o.modalonly = true;
+
+	o = s.option(form.ListValue, 'hysteria2_realm_ip_version', _('Realm IP version'));
+	o.value('', _('default'));
+	o.value('4', 'IPv4');
+	o.value('6', 'IPv6');
+	o.depends({'type': 'hysteria2', 'hysteria2_realm': '1'});
+	o.modalonly = true;
+
+	o = s.option(form.Flag, 'hysteria2_realm_port_mapping', _('Realm port mapping'),
+		_('Ask the realm service to allocate a public port.'));
+	o.depends({'type': 'hysteria2', 'hysteria2_realm': '1'});
+	o.modalonly = true;
+
+	o = s.option(form.Value, 'hysteria2_realm_port_mapping_timeout', _('Port mapping timeout'),
+		_('In seconds, empty uses the core default.'));
+	o.datatype = 'uinteger';
+	o.depends({'type': 'hysteria2', 'hysteria2_realm': '1', 'hysteria2_realm_port_mapping': '1'});
+	o.modalonly = true;
+
+	o = s.option(form.Value, 'hysteria2_realm_port_mapping_lifetime', _('Port mapping lifetime'),
+		_('In seconds, empty uses the core default.'));
+	o.datatype = 'uinteger';
+	o.depends({'type': 'hysteria2', 'hysteria2_realm': '1', 'hysteria2_realm_port_mapping': '1'});
+	o.modalonly = true;
 
 	o = s.option(form.ListValue, 'shadowsocks_encrypt_method', _('Encrypt method'));
 	for (let i of hp.shadowsocks_encrypt_methods)
 		o.value(i);
+	/* Stream ciphers */
 	o.value('aes-128-ctr');
 	o.value('aes-192-ctr');
 	o.value('aes-256-ctr');
@@ -695,7 +822,9 @@ function renderNodeSettings(section, data, features, main_node) {
 	o.depends('shadowsocks_plugin', 'obfs-local');
 	o.depends('shadowsocks_plugin', 'v2ray-plugin');
 	o.modalonly = true;
+	/* Shadowsocks config end */
 
+	/* ShadowTLS config */
 	o = s.option(form.ListValue, 'shadowtls_version', _('ShadowTLS version'));
 	o.value('1', _('v1'));
 	o.value('2', _('v2'));
@@ -705,6 +834,7 @@ function renderNodeSettings(section, data, features, main_node) {
 	o.rmempty = false;
 	o.modalonly = true;
 
+	/* Socks config */
 	o = s.option(form.ListValue, 'socks_version', _('Socks version'));
 	o.value('4', _('Socks4'));
 	o.value('4a', _('Socks4A'));
@@ -714,6 +844,7 @@ function renderNodeSettings(section, data, features, main_node) {
 	o.rmempty = false;
 	o.modalonly = true;
 
+	/* SSH config start */
 	o = s.option(form.Value, 'ssh_client_version', _('Client version'),
 		_('Random version will be used if empty.'));
 	o.depends('type', 'ssh');
@@ -737,7 +868,9 @@ function renderNodeSettings(section, data, features, main_node) {
 	o.password = true;
 	o.depends('type', 'ssh');
 	o.modalonly = true;
+	/* SSH config end */
 
+	/* TUIC config start */
 	o = s.option(form.Value, 'uuid', _('UUID'));
 	o.password = true;
 	o.depends('type', 'tuic');
@@ -781,7 +914,9 @@ function renderNodeSettings(section, data, features, main_node) {
 	o.default = '10';
 	o.depends('type', 'tuic');
 	o.modalonly = true;
+	/* Tuic config end */
 
+	/* VMess / VLESS config start */
 	o = s.option(form.ListValue, 'vless_flow', _('Flow'));
 	o.value('', _('None'));
 	o.value('xtls-rprx-vision');
@@ -789,9 +924,12 @@ function renderNodeSettings(section, data, features, main_node) {
 	o.modalonly = true;
 
 	o = s.option(form.Value, 'vless_encryption', _('Encryption'),
-		_('Post-quantum VLESS encryption (Xray-core vlessenc). Leave empty to disable (<code>none</code>).'));
+		_('Xray VLESS encryption, for example <code>mlkem768x25519plus.native.0rtt.&lt;server key&gt;</code>.') +
+		'<br/>' +
+		_('Leave it empty unless the server requires it.'));
 	o.depends('type', 'vless');
 	o.modalonly = true;
+	o.retain = true;
 
 	o = s.option(form.Value, 'vmess_alterid', _('Alter ID'),
 		_('Legacy protocol support (VMess MD5 Authentication) is provided for compatibility purposes only, use of alterId > 1 is not recommended.'));
@@ -821,7 +959,9 @@ function renderNodeSettings(section, data, features, main_node) {
 		_('Protocol parameter. Enable length block encryption.'));
 	o.depends('type', 'vmess');
 	o.modalonly = true;
+	/* VMess config end */
 
+	/* Transport config start */
 	o = s.option(form.ListValue, 'transport', _('Transport'),
 		_('No TCP transport, plain HTTP is merged into the HTTP transport.'));
 	o.value('', _('None'));
@@ -841,7 +981,7 @@ function renderNodeSettings(section, data, features, main_node) {
 		else if (value === 'quic')
 			desc.innerHTML = _('No additional encryption support: It\'s basically duplicate encryption.');
 		else if (value === 'xhttp')
-			desc.innerHTML = _('Xray-core XHTTP transport. Requires a sing-box core with XHTTP support.');
+			desc.innerHTML = _('Xray-core XHTTP transport. Requires a hiddify-core build with XHTTP support.');
 		else
 			desc.innerHTML = _('No TCP transport, plain HTTP is merged into the HTTP transport.');
 
@@ -864,6 +1004,7 @@ function renderNodeSettings(section, data, features, main_node) {
 	}
 	o.modalonly = true;
 
+	/* gRPC config start */
 	o = s.option(form.Value, 'grpc_servicename', _('gRPC service name'));
 	o.depends('transport', 'grpc');
 	o.modalonly = true;
@@ -874,7 +1015,9 @@ function renderNodeSettings(section, data, features, main_node) {
 		o.depends('transport', 'grpc');
 		o.modalonly = true;
 	}
+	/* gRPC config end */
 
+	/* HTTP(Upgrade) config start */
 	o = s.option(form.DynamicList, 'http_host', _('Host'));
 	o.datatype = 'hostname';
 	o.depends('transport', 'http');
@@ -911,7 +1054,9 @@ function renderNodeSettings(section, data, features, main_node) {
 	o.depends('transport', 'grpc');
 	o.depends({'transport': 'http', 'tls': '1'});
 	o.modalonly = true;
+	/* HTTP config end */
 
+	/* WebSocket config start */
 	o = s.option(form.Value, 'ws_host', _('Host'));
 	o.depends('transport', 'ws');
 	o.modalonly = true;
@@ -931,7 +1076,9 @@ function renderNodeSettings(section, data, features, main_node) {
 	o.value('Sec-WebSocket-Protocol');
 	o.depends('transport', 'ws');
 	o.modalonly = true;
+	/* WebSocket config end */
 
+	/* XHTTP config start */
 	o = s.option(form.ListValue, 'xhttp_mode', _('XHTTP mode'));
 	o.value('', _('auto'));
 	o.value('packet-up');
@@ -980,13 +1127,31 @@ function renderNodeSettings(section, data, features, main_node) {
 	o.depends('transport', 'xhttp');
 	o.modalonly = true;
 
+
+	o = s.option(form.Value, 'xhttp_sc_max_buffered_posts', _('Max buffered POSTs'),
+		_('packet-up mode only.'));
+	o.datatype = 'uinteger';
+	o.depends('transport', 'xhttp');
+	o.modalonly = true;
+
+	o = s.option(form.Value, 'xhttp_sc_stream_up_server_secs', _('Stream-up server timeout range (s)'),
+		_('Range, e.g. <code>5-10</code>.'));
+	o.depends('transport', 'xhttp');
+	o.modalonly = true;
+
+	o = s.option(form.Flag, 'xhttp_no_sse_header', _('No SSE header'),
+		_('Do not send the <code>text/event-stream</code> content type.'));
+	o.depends('transport', 'xhttp');
+	o.modalonly = true;
+
 	o = s.option(form.Value, 'xhttp_xmux_max_concurrency', _('Xmux max concurrency'),
-		_('h2/h3 stream concurrency range, e.g. <code>16-32</code>. Client only.'));
+		_('h2/h3 stream concurrency range, e.g. <code>16-32</code>. Client only.<br/>' +
+			'It cannot be combined with <em>max connections</em>, that one is ignored when this is set.'));
 	o.depends('transport', 'xhttp');
 	o.modalonly = true;
 
 	o = s.option(form.Value, 'xhttp_xmux_max_connections', _('Xmux max connections'),
-		_('Client only.'));
+		_('Client only. Ignored when <em>max concurrency</em> is set, the core rejects both together.'));
 	o.datatype = 'uinteger';
 	o.depends('transport', 'xhttp');
 	o.modalonly = true;
@@ -1014,24 +1179,6 @@ function renderNodeSettings(section, data, features, main_node) {
 
 	o = s.option(form.Value, 'xhttp_method', _('Uplink method'),
 		_('HTTP method used for uplink POST requests. Defaults to <code>POST</code>. Client only.'));
-	o.depends('transport', 'xhttp');
-	o.modalonly = true;
-
-	o = s.option(form.ListValue, 'xhttp_congestion_controller', _('Congestion controller'),
-		_('h3 (QUIC/HTTP3) only.'));
-	o.value('', _('default'));
-	o.value('bbr');
-	o.value('bbr_standard');
-	o.value('bbr2');
-	o.value('bbr2_variant');
-	o.value('cubic');
-	o.value('reno');
-	o.depends('transport', 'xhttp');
-	o.modalonly = true;
-
-	o = s.option(form.Value, 'xhttp_cwnd', _('Initial congestion window'),
-		_('h3 only. Initial congestion window in packets. Default 32.'));
-	o.datatype = 'uinteger';
 	o.depends('transport', 'xhttp');
 	o.modalonly = true;
 
@@ -1075,7 +1222,7 @@ function renderNodeSettings(section, data, features, main_node) {
 	o.modalonly = true;
 
 	o = s.option(form.Flag, 'xhttp_download_tls', _('Download TLS'),
-		_('Enable a separate TLS configuration for the download leg. Only needed if the download server/host differs from the main one.'));
+		_('Enable a separate TLS configuration for the download leg. Only needed if the download server/host differs from the main one. The download leg does <strong>not</strong> inherit the main TLS settings: when this is disabled, the download requests are sent over plain HTTP.'));
 	o.depends('transport', 'xhttp');
 	o.modalonly = true;
 
@@ -1083,7 +1230,12 @@ function renderNodeSettings(section, data, features, main_node) {
 	o.depends({'transport': 'xhttp', 'xhttp_download_tls': '1'});
 	o.modalonly = true;
 
-	o = s.option(form.Value, 'xhttp_download_tls_alpn', _('Download TLS ALPN'));
+	o = s.option(form.DynamicList, 'xhttp_download_tls_alpn', _('Download TLS ALPN'));
+	o.depends({'transport': 'xhttp', 'xhttp_download_tls': '1'});
+	o.modalonly = true;
+
+	o = s.option(form.Flag, 'xhttp_download_tls_insecure', _('Download TLS insecure'),
+		_('Skip the certificate verification for the download leg. Only use it with a self-signed endpoint.'));
 	o.depends({'transport': 'xhttp', 'xhttp_download_tls': '1'});
 	o.modalonly = true;
 
@@ -1101,23 +1253,6 @@ function renderNodeSettings(section, data, features, main_node) {
 	o.depends('transport', 'xhttp');
 	o.modalonly = true;
 
-	o = s.option(form.ListValue, 'xhttp_download_congestion_controller', _('Download congestion controller'),
-		_('h3 (QUIC/HTTP3) only.'));
-	o.value('', _('default'));
-	o.value('bbr');
-	o.value('bbr_standard');
-	o.value('bbr2');
-	o.value('bbr2_variant');
-	o.value('cubic');
-	o.value('reno');
-	o.depends('transport', 'xhttp');
-	o.modalonly = true;
-
-	o = s.option(form.Value, 'xhttp_download_cwnd', _('Download initial congestion window'));
-	o.datatype = 'uinteger';
-	o.depends('transport', 'xhttp');
-	o.modalonly = true;
-
 	o = s.option(form.Flag, 'xhttp_download_no_grpc_header', _('Download disable gRPC header'));
 	o.depends('transport', 'xhttp');
 	o.modalonly = true;
@@ -1126,7 +1261,11 @@ function renderNodeSettings(section, data, features, main_node) {
 	o.depends('transport', 'xhttp');
 	o.modalonly = true;
 
-	o = s.option(form.Value, 'xhttp_download_x_padding_placement', _('Download padding placement'));
+	o = s.option(form.ListValue, 'xhttp_download_x_padding_placement', _('Download padding placement'));
+	o.value('queryInHeader');
+	o.value('query');
+	o.value('header');
+	o.value('cookie');
 	o.depends('transport', 'xhttp');
 	o.modalonly = true;
 
@@ -1138,11 +1277,17 @@ function renderNodeSettings(section, data, features, main_node) {
 	o.depends('transport', 'xhttp');
 	o.modalonly = true;
 
-	o = s.option(form.Value, 'xhttp_download_x_padding_method', _('Download padding method'));
+	o = s.option(form.ListValue, 'xhttp_download_x_padding_method', _('Download padding method'));
+	o.value('repeat-x');
+	o.value('tokenish');
 	o.depends('transport', 'xhttp');
 	o.modalonly = true;
 
-	o = s.option(form.Value, 'xhttp_download_session_placement', _('Download session placement'));
+	o = s.option(form.ListValue, 'xhttp_download_session_placement', _('Download session placement'));
+	o.value('path');
+	o.value('query');
+	o.value('header');
+	o.value('cookie');
 	o.depends('transport', 'xhttp');
 	o.modalonly = true;
 
@@ -1150,7 +1295,11 @@ function renderNodeSettings(section, data, features, main_node) {
 	o.depends('transport', 'xhttp');
 	o.modalonly = true;
 
-	o = s.option(form.Value, 'xhttp_download_seq_placement', _('Download seq placement'));
+	o = s.option(form.ListValue, 'xhttp_download_seq_placement', _('Download seq placement'));
+	o.value('path');
+	o.value('query');
+	o.value('header');
+	o.value('cookie');
 	o.depends('transport', 'xhttp');
 	o.modalonly = true;
 
@@ -1158,7 +1307,11 @@ function renderNodeSettings(section, data, features, main_node) {
 	o.depends('transport', 'xhttp');
 	o.modalonly = true;
 
-	o = s.option(form.Value, 'xhttp_download_uplink_data_placement', _('Download uplink data placement'));
+	o = s.option(form.ListValue, 'xhttp_download_uplink_data_placement', _('Download uplink data placement'));
+	o.value('body');
+	o.value('header');
+	o.value('cookie');
+	o.value('auto');
 	o.depends('transport', 'xhttp');
 	o.modalonly = true;
 
@@ -1170,11 +1323,41 @@ function renderNodeSettings(section, data, features, main_node) {
 	o.depends('transport', 'xhttp');
 	o.modalonly = true;
 
-	o = s.option(form.Value, 'xhttp_download_xmux_max_concurrency', _('Download xmux max concurrency'));
+
+	o = s.option(form.Value, 'xhttp_download_sc_max_each_post_bytes', _('Download max bytes per POST'),
+		_('packet-up mode only.'));
+	o.datatype = 'uinteger';
 	o.depends('transport', 'xhttp');
 	o.modalonly = true;
 
-	o = s.option(form.Value, 'xhttp_download_xmux_max_connections', _('Download xmux max connections'));
+	o = s.option(form.Value, 'xhttp_download_sc_min_posts_interval_ms', _('Download min POST interval (ms)'),
+		_('packet-up mode only.'));
+	o.datatype = 'uinteger';
+	o.depends('transport', 'xhttp');
+	o.modalonly = true;
+
+	o = s.option(form.Value, 'xhttp_download_sc_max_buffered_posts', _('Download max buffered POSTs'),
+		_('packet-up mode only.'));
+	o.datatype = 'uinteger';
+	o.depends('transport', 'xhttp');
+	o.modalonly = true;
+
+	o = s.option(form.Value, 'xhttp_download_sc_stream_up_server_secs', _('Download stream-up server timeout range (s)'),
+		_('Range, e.g. <code>5-10</code>.'));
+	o.depends('transport', 'xhttp');
+	o.modalonly = true;
+
+	o = s.option(form.Flag, 'xhttp_download_no_sse_header', _('Download no SSE header'));
+	o.depends('transport', 'xhttp');
+	o.modalonly = true;
+
+	o = s.option(form.Value, 'xhttp_download_xmux_max_concurrency', _('Download xmux max concurrency'),
+		_('Cannot be combined with the download <em>max connections</em>, that one is ignored when this is set.'));
+	o.depends('transport', 'xhttp');
+	o.modalonly = true;
+
+	o = s.option(form.Value, 'xhttp_download_xmux_max_connections', _('Download xmux max connections'),
+		_('Ignored when the download <em>max concurrency</em> is set.'));
 	o.datatype = 'uinteger';
 	o.depends('transport', 'xhttp');
 	o.modalonly = true;
@@ -1203,6 +1386,7 @@ function renderNodeSettings(section, data, features, main_node) {
 	o.modalonly = true;
 
 	o = s.option(form.ListValue, 'xhttp_x_padding_placement', _('Padding placement'));
+	o.value('queryInHeader', _('queryInHeader (default)'));
 	o.value('query', _('query'));
 	o.value('header', _('header'));
 	o.value('cookie', _('cookie'));
@@ -1238,16 +1422,6 @@ function renderNodeSettings(section, data, features, main_node) {
 	o.depends('transport', 'xhttp');
 	o.modalonly = true;
 
-	o = s.option(form.Value, 'xhttp_session_id_table', _('Session ID character table'),
-		_('A predefined name (e.g. <code>hex</code>, <code>base62</code>) or a literal charset, used to generate a random session ID instead of a UUID.'));
-	o.depends('transport', 'xhttp');
-	o.modalonly = true;
-
-	o = s.option(form.Value, 'xhttp_session_id_length', _('Session ID length range'),
-		_('Range, e.g. <code>16-24</code>. Requires the character table above to be set.'));
-	o.depends('transport', 'xhttp');
-	o.modalonly = true;
-
 	o = s.option(form.ListValue, 'xhttp_seq_placement', _('Sequence placement'));
 	o.value('path', _('path'));
 	o.value('query', _('query'));
@@ -1278,6 +1452,7 @@ function renderNodeSettings(section, data, features, main_node) {
 		_('Range, e.g. <code>100000-200000</code>.'));
 	o.depends('transport', 'xhttp');
 	o.modalonly = true;
+	/* XHTTP config end */
 
 	o = s.option(form.ListValue, 'packet_encoding', _('Packet encoding'));
 	o.value('', _('none'));
@@ -1286,7 +1461,9 @@ function renderNodeSettings(section, data, features, main_node) {
 	o.depends('type', 'vless');
 	o.depends('type', 'vmess');
 	o.modalonly = true;
+	/* Transport config end */
 
+	/* Wireguard config start */
 	o = s.option(form.DynamicList, 'wireguard_local_address', _('Local address'),
 		_('List of IP (v4 or v6) addresses prefixes to be assigned to the interface.'));
 	o.datatype = 'cidr';
@@ -1302,7 +1479,7 @@ function renderNodeSettings(section, data, features, main_node) {
 	o.rmempty = false;
 	o.modalonly = true;
 
-	o = s.option(form.Value, 'wireguard_peer_public_key', _('Peer pubkic key'),
+	o = s.option(form.Value, 'wireguard_peer_public_key', _('Peer public key'),
 		_('WireGuard peer public key.'));
 	o.depends('type', 'wireguard');
 	o.validate = L.bind(hp.validateBase64Key, this, 44);
@@ -1332,7 +1509,9 @@ function renderNodeSettings(section, data, features, main_node) {
 	o.datatype = 'uinteger';
 	o.depends('type', 'wireguard');
 	o.modalonly = true;
+	/* Wireguard config end */
 
+	/* Mux config start */
 	o = s.option(form.Flag, 'multiplex', _('Multiplex'));
 	o.depends('type', 'shadowsocks');
 	o.depends('type', 'trojan');
@@ -1389,7 +1568,9 @@ function renderNodeSettings(section, data, features, main_node) {
 	o.datatype = 'uinteger';
 	o.depends('multiplex_brutal', '1');
 	o.modalonly = true;
+	/* Mux config end */
 
+	/* TLS config start */
 	o = s.option(form.Flag, 'tls', _('TLS'));
 	o.depends('type', 'anytls');
 	o.depends('type', 'http');
@@ -1433,6 +1614,74 @@ function renderNodeSettings(section, data, features, main_node) {
 		_('This is <strong>DANGEROUS</strong>, your traffic is almost like <strong>PLAIN TEXT</strong>! Use at your own risk!'));
 	o.depends('tls', '1');
 	o.onchange = allowInsecureConfirm;
+	o.modalonly = true;
+
+	o = s.option(form.Flag, 'tls_fragment', _('TLS fragment'),
+		_('Split the ClientHello into several small TLS records to evade SNI based blocking.') +
+		'<br/>' +
+		_('Client side only, works with every TLS based protocol.'));
+	o.depends('tls', '1');
+	o.modalonly = true;
+
+	o = s.option(form.Flag, 'tls_tricks_mixedcase', _('Mixed-case server name'),
+		_('Send the server name with a random case on every connection, so a filter that compares it byte by byte does not match.'));
+	o.depends({'tls': '1', 'tls_reality': '0'});
+	o.modalonly = true;
+	o.retain = true;
+
+	o = s.option(form.Value, 'tls_tricks_padding', _('ClientHello padding'),
+		_('Padding extension size in bytes, a number or a range such as <code>800-1200</code>.') +
+		'<br/>' +
+		_('Replaces the padding extension of a fixed uTLS fingerprint, ignored otherwise.'));
+	o.depends({'tls': '1', 'tls_reality': '0'});
+	o.modalonly = true;
+	o.retain = true;
+	o.validate = function(section_id, value) {
+		if (!value)
+			return true;
+
+		if (!/^[0-9]+(-[0-9]+)?$/.test(value))
+			return _('Expecting: %s').format(_('number or range'));
+
+		for (let part of value.split('-'))
+			if (parseInt(part) < 1 || parseInt(part) > 16000)
+				return _('Expecting: %s').format(_('number or range'));
+
+		return true;
+	};
+
+	o = s.option(form.Value, 'tls_fragment_fallback_delay', _('Fragment fallback delay'),
+		_('How long to wait before falling back to a whole ClientHello, e.g. <code>500ms</code>.') +
+		'<br/>' +
+		_('Empty uses the core default.'));
+	o.depends({'tls': '1', 'tls_fragment': '1'});
+	o.modalonly = true;
+
+	o = s.option(form.Flag, 'tls_record_fragment', _('TLS record fragment'),
+		_('Fragment at the TLS record layer instead of the handshake message.'));
+	o.depends({'tls': '1', 'tls_fragment': '1'});
+	o.modalonly = true;
+
+	o = s.option(form.Value, 'tls_spoof', _('TLS spoof host'),
+		_('Send a forged ClientHello carrying this server name before the real handshake.') +
+		'<br/>' +
+		_('Requires a server name above, client side only.') +
+		'<br/>' +
+		_('Not supported together with REALITY.'));
+	o.depends('tls', '1');
+	o.modalonly = true;
+
+	o = s.option(form.ListValue, 'tls_spoof_method', _('TLS spoof method'),
+		_('Fault injected into the forged packet. <em>wrong-sequence</em> is the core default.') +
+		'<br/>' +
+		_('Ignored while the spoof host is empty.'));
+	o.value('', _('default (wrong-sequence)'));
+	o.value('wrong-sequence', _('wrong-sequence'));
+	o.value('wrong-checksum', _('wrong-checksum'));
+	o.value('wrong-ack', _('wrong-ack'));
+	o.value('wrong-md5', _('wrong-md5'));
+	o.value('wrong-timestamp', _('wrong-timestamp'));
+	o.depends('tls', '1');
 	o.modalonly = true;
 
 	o = s.option(form.ListValue, 'tls_min_version', _('Minimum TLS version'),
@@ -1545,7 +1794,9 @@ function renderNodeSettings(section, data, features, main_node) {
 		o.depends('tls_reality', '1');
 		o.modalonly = true;
 	}
+	/* TLS config end */
 
+	/* Extra settings start */
 	o = s.option(form.Flag, 'tcp_fast_open', _('TCP fast open'));
 	o.modalonly = true;
 
@@ -1568,6 +1819,7 @@ function renderNodeSettings(section, data, features, main_node) {
 	o.default = '2';
 	o.depends('udp_over_tcp', '1');
 	o.modalonly = true;
+	/* Extra settings end */
 
 	return s;
 }
@@ -1580,20 +1832,13 @@ return view.extend({
 		]);
 	},
 
-	handleSaveApply(ev, mode) {
-		return this.handleSave(ev).then(() => {
-			return uci.changes().then((changes) => {
-				if (changes && Object.keys(changes).length)
-					return ui.changes.apply(mode);
-			});
-		});
-	},
-
 	render(data) {
 		let m, s, o, ss, so;
 		let main_node = uci.get(data[0], 'config', 'main_node');
+		let routing_mode = uci.get(data[0], 'config', 'routing_mode');
 		let features = data[1];
 
+		/* Cache subscription information, it will be called multiple times */
 		let subinfo = [];
 		for (let suburl of (uci.get(data[0], 'subscription', 'subscription_url') || [])) {
 			const url = new URL(suburl);
@@ -1603,6 +1848,9 @@ return view.extend({
 		}
 
 		m = new form.Map('homeproxy', _('Edit nodes'));
+
+		/* Saving the page rerenders sections, clean the URLTest lists of the
+		   nodes that were just removed before the changes are committed. */
 		const saveMap = m.save;
 		m.save = function(cb, silent) {
 			return saveMap.call(this, () => Promise.resolve(
@@ -1612,9 +1860,11 @@ return view.extend({
 
 		s = m.section(form.NamedSection, 'subscription', 'homeproxy');
 
+		/* Node settings start */
+		/* User nodes start */
 		s.tab('node', _('Nodes'));
 		o = s.taboption('node', form.SectionValue, '_node', form.GridSection, 'node');
-		ss = renderNodeSettings(o.subsection, data, features, main_node);
+		ss = renderNodeSettings(o.subsection, data, features, main_node, routing_mode);
 		ss.addremove = true;
 		ss.filter = function(section_id) {
 			for (let info of subinfo)
@@ -1623,6 +1873,8 @@ return view.extend({
 
 			return true;
 		}
+		/* Import subscription links start */
+		/* Thanks to luci-app-shadowsocks-libev */
 		ss.handleLinkImport = function() {
 			let textarea = new ui.Textarea();
 			ui.showModal(_('Import share links'), [
@@ -1639,6 +1891,7 @@ return view.extend({
 						click: ui.createHandlerFn(this, () => {
 							let input_links = textarea.getValue().trim().split('\n');
 							if (input_links && input_links[0]) {
+								/* Remove duplicate lines */
 								input_links = input_links.reduce((pre, cur) =>
 									(!pre.includes(cur) && pre.push(cur), pre), []);
 
@@ -1681,7 +1934,7 @@ return view.extend({
 				])
 			])
 		}
-		ss.renderSectionAdd = function() {
+		ss.renderSectionAdd = function(/* ... */) {
 			let el = form.GridSection.prototype.renderSectionAdd.apply(this, arguments),
 				nameEl = el.querySelector('.cbi-section-create-name');
 
@@ -1709,20 +1962,26 @@ return view.extend({
 
 			return el;
 		}
+		/* Import subscription links end */
+		/* User nodes end */
 
+		/* Subscription nodes start */
 		for (const info of subinfo) {
 			s.tab('sub_' + info.hash, _('Sub (%s)').format(info.title));
 			o = s.taboption('sub_' + info.hash, form.SectionValue, '_sub_' + info.hash, form.GridSection, 'node');
-			ss = renderNodeSettings(o.subsection, data, features, main_node);
+			ss = renderNodeSettings(o.subsection, data, features, main_node, routing_mode);
 			ss.filter = function(section_id) {
 				return (uci.get(data[0], section_id, 'grouphash') === info.hash);
 			}
 		}
+		/* Subscription nodes end */
+		/* Node settings end */
 
+		/* Subscriptions settings start */
 		s.tab('subscription', _('Subscriptions'));
 
 		o = s.taboption('subscription', form.Flag, 'auto_update', _('Auto update'),
-			_('Auto update subscriptions.'));
+			_('Auto update subscriptions and geodata.'));
 		o.rmempty = false;
 
 		o = s.taboption('subscription', form.ListValue, 'auto_update_time', _('Update time'));
@@ -1766,10 +2025,12 @@ return view.extend({
 		o.rmempty = false;
 
 		o = s.taboption('subscription', form.Value, 'user_agent', _('User-Agent'));
-		o.placeholder = 'v2rayNG/2.3.2';
+		o.placeholder = 'Wget/1.21 (HomeProxy, like v2rayN)';
 
 		o = s.taboption('subscription', form.Flag, 'allow_insecure', _('Allow insecure'),
-			_('Allow insecure connection by default when add nodes from subscriptions.'));
+			_('Allow insecure connection by default when add nodes from subscriptions.') +
+			'<br/>' +
+			_('This is <strong>DANGEROUS</strong>, your traffic is almost like <strong>PLAIN TEXT</strong>! Use at your own risk!'));
 		o.rmempty = false;
 		o.onchange = allowInsecureConfirm;
 
@@ -1834,32 +2095,15 @@ return view.extend({
 			for (let i in subnodes)
 				uci.remove(data[0], subnodes[i]);
 
-			const scrubUrltestList = (option) => {
-				let list = uci.get(data[0], 'config', option);
-				if (!list)
-					return;
-				list = (Array.isArray(list) ? list : [list]).filter((id) => !subnodes.includes(id));
-				uci.set(data[0], 'config', option, list.length ? list : null);
-				return list;
-			};
-			const remainingUrltestNodes = scrubUrltestList('main_urltest_nodes');
-			const remainingUdpUrltestNodes = scrubUrltestList('main_udp_urltest_nodes');
-
-			const mainNode = uci.get(data[0], 'config', 'main_node');
-			if (subnodes.includes(mainNode) ||
-			    (mainNode === 'urltest' && (!remainingUrltestNodes || !remainingUrltestNodes.length)))
+			if (subnodes.includes(uci.get(data[0], 'config', 'main_node')))
 				uci.set(data[0], 'config', 'main_node', 'nil');
-
-			const mainUdpNode = uci.get(data[0], 'config', 'main_udp_node');
-			if (subnodes.includes(mainUdpNode) ||
-			    (mainUdpNode === 'urltest' && (!remainingUdpUrltestNodes || !remainingUdpUrltestNodes.length)))
-				uci.set(data[0], 'config', 'main_udp_node', 'same');
 
 			this.inputtitle = _('%s nodes removed').format(subnodes.length);
 			this.readonly = true;
 
 			return this.map.save(null, true);
 		}
+		/* Subscriptions settings end */
 
 		return m.render();
 	}

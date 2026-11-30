@@ -1,3 +1,8 @@
+/*
+ * SPDX-License-Identifier: GPL-2.0-only
+ *
+ * Copyright (C) 2022-2025 ImmortalWrt.org
+ */
 
 'use strict';
 'require baseclass';
@@ -7,50 +12,98 @@
 'require uci';
 'require ui';
 
-const callServiceList = rpc.declare({
-	object: 'service',
-	method: 'list',
-	params: ['name'],
-	expect: { '': {} }
-});
-
 return baseclass.extend({
-	getServiceStatus(instance) {
-		return L.resolveDefault(callServiceList('homeproxy'), {}).then((res) => {
-			try {
-				return res.homeproxy.instances[instance].running === true;
-			} catch (e) {
-				return false;
+	/*
+	 * Drop references to nodes that no longer exist from the URLTest lists.
+	 * This runs in the browser right after the node page is saved, so the
+	 * cleanup does not depend on a service restart.
+	 */
+	reconcileUrltestNodes(uciconfig) {
+		const available = Object.create(null);
+		let firstNode = null;
+		let changed = false;
+
+		uci.sections(uciconfig, 'node', (section) => {
+			available[section['.name']] = true;
+
+			if (firstNode === null)
+				firstNode = section['.name'];
+		});
+
+		function reconcileList(section, option) {
+			const current = uci.get(uciconfig, section, option);
+			const normalized = Array.isArray(current) ? current : (current ? [current] : []);
+			const filtered = normalized.filter((node) => node && available[node]);
+
+			if (JSON.stringify(normalized) !== JSON.stringify(filtered)) {
+				uci.set(uciconfig, section, option, filtered.length ? filtered : null);
+				changed = true;
+			}
+
+			return filtered;
+		}
+
+		const mainNodes = reconcileList('config', 'main_urltest_nodes');
+		const mainFallbackNodes = reconcileList('config', 'main_fallback_nodes');
+		const mainBalancerNodes = reconcileList('config', 'main_balancer_nodes');
+		const mainNode = uci.get(uciconfig, 'config', 'main_node');
+
+		if ((mainNode === 'urltest' && !mainNodes.length) ||
+		    (mainNode === 'fallback' && !mainFallbackNodes.length) ||
+		    (mainNode === 'balancer' && !mainBalancerNodes.length)) {
+			uci.set(uciconfig, 'config', 'main_node', firstNode || 'nil');
+			changed = true;
+		}
+		else if (mainNode && mainNode !== 'nil' && mainNode !== 'urltest' &&
+		         mainNode !== 'fallback' && mainNode !== 'balancer' && !available[mainNode]) {
+			uci.set(uciconfig, 'config', 'main_node', firstNode || 'nil');
+			changed = true;
+		}
+
+		uci.sections(uciconfig, 'app_rule', (cfg) => {
+			const node = cfg.node || 'main-out';
+
+			if (node === 'urltest' || node === 'fallback' || node === 'balancer') {
+				const nodes = reconcileList(cfg['.name'], node + '_nodes');
+
+				if (!nodes.length) {
+					uci.set(uciconfig, cfg['.name'], 'node', 'main-out');
+					changed = true;
+				}
+			}
+			else if (node !== 'main-out' && node !== 'direct-out' &&
+			         node !== 'reject-out' && node !== 'tailscale' && !available[node]) {
+				uci.set(uciconfig, cfg['.name'], 'node', 'main-out');
+				changed = true;
 			}
 		});
-	},
 
-	dns_strategy: {
-		'': _('Default'),
-		'prefer_ipv4': _('Prefer IPv4'),
-		'prefer_ipv6': _('Prefer IPv6'),
-		'ipv4_only': _('IPv4 only'),
-		'ipv6_only': _('IPv6 only')
+		return changed;
 	},
 
 	shadowsocks_encrypt_length: {
+		/* AEAD */
 		'aes-128-gcm': 0,
 		'aes-192-gcm': 0,
 		'aes-256-gcm': 0,
 		'chacha20-ietf-poly1305': 0,
 		'xchacha20-ietf-poly1305': 0,
+		/* AEAD 2022 */
 		'2022-blake3-aes-128-gcm': 16,
 		'2022-blake3-aes-256-gcm': 32,
 		'2022-blake3-chacha20-poly1305': 32
 	},
 
 	shadowsocks_encrypt_methods: [
+		/* Stream */
 		'none',
+		/* AEAD */
 		'aes-128-gcm',
 		'aes-192-gcm',
 		'aes-256-gcm',
 		'chacha20-ietf-poly1305',
 		'xchacha20-ietf-poly1305',
+		/* AEAD 2022 */
 		'2022-blake3-aes-128-gcm',
 		'2022-blake3-aes-256-gcm',
 		'2022-blake3-chacha20-poly1305'
@@ -86,125 +139,15 @@ return baseclass.extend({
 	CBIStaticList: form.DynamicList.extend({
 		__name__: 'CBI.StaticList',
 
-		renderWidget: function() {
+		renderWidget: function(/* ... */) {
 			let dl = form.DynamicList.prototype.renderWidget.apply(this, arguments);
 			dl.querySelector('.add-item ul > li[data-value="-"]')?.remove();
 			return dl;
 		}
 	}),
 
-	reconcileUrltestNodes(uciconfig) {
-		const available = Object.create(null);
-		let firstNode = null;
-		let changed = false;
-
-		uci.sections(uciconfig, 'node', (section) => {
-			available[section['.name']] = true;
-			firstNode ??= section['.name'];
-		});
-
-		function reconcileList(option) {
-			const current = uci.get(uciconfig, 'config', option);
-			const normalized = Array.isArray(current) ? current : (current ? [ current ] : []);
-			const seen = Object.create(null);
-			const filtered = normalized.filter((node) => {
-				if (!node || seen[node] || !available[node])
-					return false;
-				seen[node] = true;
-				return true;
-			});
-
-			if (JSON.stringify(normalized) !== JSON.stringify(filtered)) {
-				uci.set(uciconfig, 'config', option, filtered.length ? filtered : null);
-				changed = true;
-			}
-
-			return filtered;
-		}
-
-		const mainNodes = reconcileList('main_urltest_nodes');
-		const mainNode = uci.get(uciconfig, 'config', 'main_node');
-		if (mainNode === 'urltest' && !mainNodes.length) {
-			uci.set(uciconfig, 'config', 'main_node', firstNode || 'nil');
-			changed = true;
-		}
-		else if (mainNode && mainNode !== 'nil' && mainNode !== 'urltest' && !available[mainNode]) {
-			uci.set(uciconfig, 'config', 'main_node', firstNode || 'nil');
-			changed = true;
-		}
-
-		const mainUdpNodes = reconcileList('main_udp_urltest_nodes');
-		const mainUdpNode = uci.get(uciconfig, 'config', 'main_udp_node');
-		if (mainUdpNode === 'urltest' && !mainUdpNodes.length) {
-			uci.set(uciconfig, 'config', 'main_udp_node', 'same');
-			changed = true;
-		}
-		else if (mainUdpNode && mainUdpNode !== 'nil' && mainUdpNode !== 'same' && mainUdpNode !== 'urltest' && !available[mainUdpNode]) {
-			uci.set(uciconfig, 'config', 'main_udp_node', 'same');
-			changed = true;
-		}
-
-		const groupMembers = Object.create(null);
-		uci.sections(uciconfig, 'group', (section) => {
-			const current = uci.get(uciconfig, section['.name'], 'nodes');
-			const normalized = Array.isArray(current) ? current : (current ? [ current ] : []);
-			const seen = Object.create(null);
-			const filtered = normalized.filter((n) => {
-				if (!n || seen[n] || !available[n])
-					return false;
-				seen[n] = true;
-				return true;
-			});
-
-			if (JSON.stringify(normalized) !== JSON.stringify(filtered)) {
-				uci.set(uciconfig, section['.name'], 'nodes', filtered.length ? filtered : null);
-				changed = true;
-			}
-
-			if (section.label)
-				groupMembers[section.label] = filtered.length > 0;
-		});
-
-		uci.sections(uciconfig, 'app_rule', (cfg) => {
-			const node = cfg.node || 'main-out';
-
-			if (node === 'urltest') {
-				const current = uci.get(uciconfig, cfg['.name'], 'urltest_nodes');
-				const normalized = Array.isArray(current) ? current : (current ? [ current ] : []);
-				const seen = Object.create(null);
-				const filtered = normalized.filter((n) => {
-					if (!n || seen[n] || !available[n])
-						return false;
-					seen[n] = true;
-					return true;
-				});
-
-				if (JSON.stringify(normalized) !== JSON.stringify(filtered)) {
-					uci.set(uciconfig, cfg['.name'], 'urltest_nodes', filtered.length ? filtered : null);
-					changed = true;
-				}
-
-				if (!filtered.length) {
-					uci.set(uciconfig, cfg['.name'], 'node', 'main-out');
-					changed = true;
-				}
-			}
-			else if (node.startsWith('group:')) {
-				if (!groupMembers[node.slice(6)]) {
-					uci.set(uciconfig, cfg['.name'], 'node', 'main-out');
-					changed = true;
-				}
-			}
-			else if (node !== 'main-out' && node !== 'direct-out' && node !== 'reject-out' && !available[node]) {
-				uci.set(uciconfig, cfg['.name'], 'node', 'main-out');
-				changed = true;
-			}
-		});
-
-		return changed;
-	},
-
 	calcStringMD5(e) {
+		/* Thanks to https://stackoverflow.com/a/41602636 */
 		let h = (a, b) => {
 			let c, d, e, f, g;
 			c = a & 2147483648;
@@ -281,6 +224,7 @@ return baseclass.extend({
 		if (!str)
 			return null;
 
+		/* Thanks to luci-app-ssr-plus */
 		str = str.replace(/-/g, '+').replace(/_/g, '/');
 		let padding = (4 - str.length % 4) % 4;
 		if (padding)
@@ -292,13 +236,13 @@ return baseclass.extend({
 	},
 
 	getBuiltinFeatures() {
-		const callGetSingBoxFeatures = rpc.declare({
+		const callGetCoreFeatures = rpc.declare({
 			object: 'luci.homeproxy',
-			method: 'singbox_get_features',
+			method: 'core_get_features',
 			expect: { '': {} }
 		});
 
-		return L.resolveDefault(callGetSingBoxFeatures(), {});
+		return L.resolveDefault(callGetCoreFeatures(), {});
 	},
 
 	generateRand(type, length) {
@@ -307,12 +251,14 @@ return baseclass.extend({
 			byteArr = crypto.getRandomValues(new Uint8Array(length));
 		switch (type) {
 			case 'base64':
+				/* Thanks to https://stackoverflow.com/questions/9267899 */
 				return btoa(String.fromCharCode.apply(null, byteArr));
 			case 'hex':
 				return Array.from(byteArr, (byte) =>
 					(byte & 255).toString(16).padStart(2, '0')
 				).join('');
 			case 'uuid':
+				/* Thanks to https://stackoverflow.com/a/2117523 */
 				return ([1e7]+-1e3+-4e3+-8e3+-1e11).replace(/[018]/g, (c) =>
 					(c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16)
 				);
@@ -379,6 +325,7 @@ return baseclass.extend({
 	},
 
 	validateBase64Key(length, section_id, value) {
+		/* Thanks to luci-proto-wireguard */
 		if (section_id && value)
 			if (value.length !== length || !value.match(/^(?:[A-Za-z0-9+\/]{4})*(?:[A-Za-z0-9+\/]{2}==|[A-Za-z0-9+\/]{3}=)?$/) || value[length-1] !== '=')
 				return _('Expecting: %s').format(_('valid base64 key with %d characters').format(length));
@@ -417,7 +364,8 @@ return baseclass.extend({
 		if (section_id) {
 			if (!value)
 				return _('Expecting: %s').format(_('non-empty value'));
-			if (ucioption === 'node' && value === 'urltest')
+			if (ucioption === 'node' && (value === 'urltest' || value === 'fallback' ||
+			                             value === 'balancer'))
 				return true;
 
 			let duplicate = false;

@@ -4,28 +4,27 @@
 
 include $(TOPDIR)/rules.mk
 
-LUCI_TITLE:=The modern ImmortalWrt proxy platform for ARM64/AMD64
+LUCI_TITLE:=The modern ImmortalWrt proxy platform for ARM64/AMD64. Powered by Hiddify-Core
 LUCI_PKGARCH:=all
 LUCI_DEPENDS:= \
-	+luci-base \
-	+sing-box \
+	+hiddify-core \
 	+firewall4 \
-	+ip-full \
-	+kmod-tun \
-	+curl \
 	+flock \
-	+unzip \
-	+ucode-mod-digest
+	+kmod-nft-tproxy \
+	+ucode-mod-digest \
+	+unzip
 
-LUCI_EXTRA_DEPENDS:=sing-box (>=1.14.0)
 PKG_NAME:=luci-app-homeproxy
+PKG_VERSION:=20261130
+PKG_RELEASE:=1
+PKG_PO_VERSION:=$(PKG_VERSION)-r$(PKG_RELEASE)
 
 define Package/luci-app-homeproxy/conffiles
 /etc/config/homeproxy
-/etc/homeproxy/cache/
 /etc/homeproxy/certs/
-/etc/homeproxy/ruleset/
 /etc/homeproxy/dashboard/
+/etc/homeproxy/tailscale/
+/etc/homeproxy/ruleset/
 /etc/homeproxy/resources/direct_list.txt
 /etc/homeproxy/resources/proxy_list.txt
 endef

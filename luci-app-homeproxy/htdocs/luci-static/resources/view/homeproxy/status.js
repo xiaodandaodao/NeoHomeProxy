@@ -1,3 +1,8 @@
+/*
+ * SPDX-License-Identifier: GPL-2.0-only
+ *
+ * Copyright (C) 2022-2025 ImmortalWrt.org
+ */
 
 'use strict';
 'require dom';
@@ -9,6 +14,7 @@
 'require ui';
 'require view';
 
+/* Thanks to luci-app-aria2 */
 const css = '				\
 #log_textarea {				\
 	padding: 10px;			\
@@ -24,31 +30,6 @@ const css = '				\
 }';
 
 const hp_dir = '/var/run/homeproxy';
-
-function pollJobStatus(fetchStatus, onTick, intervalMs) {
-	return new Promise((resolve) => {
-		let misses = 0;
-		const tick = () => {
-			L.resolveDefault(fetchStatus(), null).then((st) => {
-				if (!st || !st.state || st.state === 'idle') {
-					if (++misses > 5) {
-						resolve({ state: 'error' });
-						return;
-					}
-					setTimeout(tick, intervalMs);
-					return;
-				}
-				misses = 0;
-				onTick(st);
-				if (st.state === 'running')
-					setTimeout(tick, intervalMs);
-				else
-					resolve(st);
-			});
-		};
-		tick();
-	});
-}
 
 function getConnStat(o, site) {
 	const callConnStat = rpc.declare({
@@ -79,193 +60,57 @@ function getConnStat(o, site) {
 	]);
 }
 
-function getDashboardUpdate(o) {
-	const callResUpdateStart = rpc.declare({
+function getResVersion(o, type) {
+	const callResVersion = rpc.declare({
 		object: 'luci.homeproxy',
-		method: 'resources_update_start',
+		method: 'resources_get_version',
 		params: ['type'],
 		expect: { '': {} }
 	});
 
-	const callResUpdateStatus = rpc.declare({
+	const callResUpdate = rpc.declare({
 		object: 'luci.homeproxy',
-		method: 'resources_update_status',
+		method: 'resources_update',
 		params: ['type'],
 		expect: { '': {} }
 	});
 
-	const msgEl = E('span', { 'style': 'margin-left:8px; font-size:0.9em; color:gray' }, '');
+	return L.resolveDefault(callResVersion(type), {}).then((res) => {
+		let spanTemp = E('div', { 'style': 'cbi-value-field' }, [
+			E('button', {
+				'class': 'btn cbi-button cbi-button-action',
+				'click': ui.createHandlerFn(this, () => {
+					return L.resolveDefault(callResUpdate(type), {}).then((res) => {
+						switch (res.status) {
+						case 0:
+							o.description = _('Successfully updated.');
+							break;
+						case 1:
+							o.description = _('Update failed.');
+							break;
+						case 2:
+							o.description = _('Already in updating.');
+							break;
+						case 3:
+							o.description = _('Already at the latest version.');
+							break;
+						default:
+							o.description = _('Unknown error.');
+							break;
+						}
 
-	o.default = E('div', { 'style': 'cbi-value-field' }, [
-		E('button', {
-			'class': 'btn cbi-button cbi-button-action',
-			'click': ui.createHandlerFn(this, async function() {
-				const start = await L.resolveDefault(callResUpdateStart('dashboard'), {});
+						return o.map.reset();
+					});
+				})
+			}, [ _('Check update') ]),
+			' ',
+			E('strong', { 'style': (res.error ? 'color:red' : 'color:green') },
+				[ res.error ? 'not found' : res.version ]
+			),
+		]);
 
-				const updRes = start.result
-					? await pollJobStatus(() => callResUpdateStatus('dashboard'), () => {}, 1500)
-					: {};
-
-				let msg, color;
-				switch (updRes.state) {
-				case 'success':
-					msg = _('Successfully updated.'); color = 'green';
-					break;
-				case 'locked':
-					msg = _('Already in updating.'); color = 'darkorange';
-					break;
-				case 'latest':
-					msg = _('Already at the latest version.'); color = 'gray';
-					break;
-				case 'error':
-					msg = _('Update failed.'); color = 'red';
-					break;
-				default:
-					msg = _('Unknown error.'); color = 'red';
-					break;
-				}
-				msgEl.textContent = msg;
-				msgEl.style.color = color;
-			})
-		}, [ _('Check update') ]),
-		' ',
-		msgEl
-	]);
-}
-
-function callCoreInfo() {
-	return rpc.declare({ object: 'luci.homeproxy', method: 'core_info', expect: { '': {} } })();
-}
-function callCoreCheckRemote(core, channel) {
-	return rpc.declare({ object: 'luci.homeproxy', method: 'core_check_remote', params: ['core', 'channel'], expect: { '': {} } })(core, channel);
-}
-function callCoreUpdateStart(channel) {
-	return rpc.declare({ object: 'luci.homeproxy', method: 'core_update_start', params: ['channel'], expect: { '': {} } })(channel);
-}
-function callCoreUpdateStatus() {
-	return rpc.declare({ object: 'luci.homeproxy', method: 'core_update_status', expect: { '': {} } })();
-}
-
-function buildCoreContext() {
-	const vendorEl = E('strong', { 'style': 'color:gray' }, _('Loading...'));
-	const versionEl = E('strong', { 'style': 'color:gray' }, '');
-
-	let busy = false;
-	const lockables = [];
-	function registerLockable(el) { lockables.push(el); return el; }
-	function setBusy(state) {
-		busy = state;
-		for (let el of lockables) el.disabled = state;
-	}
-
-	const savedChannel = uci.get('homeproxy', 'config', 'core_channel');
-	const channelSelect = registerLockable(E('select', {
-		'class': 'cbi-input-select',
-		'change': ui.createHandlerFn(this, (ev) => {
-			const newChannel = ev.target.value;
-			uci.set('homeproxy', 'config', 'core_channel', newChannel);
-			return uci.save().then(() => {
-				return ui.changes.apply(true);
-			}).catch((err) => {
-				ui.addNotification(null, E('p', _('Failed to save channel: %s').format(err || '')), 'error');
-			});
-		})
-	}, [
-		E('option', { 'value': 'latest', 'selected': (savedChannel !== 'stable') ? '' : null }, [ _('Latest') ]),
-		E('option', { 'value': 'stable', 'selected': (savedChannel === 'stable') ? '' : null }, [ _('Stable') ])
-	]));
-	const getChannel = () => channelSelect.value;
-
-	function refreshStatus() {
-		return L.resolveDefault(callCoreInfo(), {}).then((info) => {
-			if (info.installed) {
-				vendorEl.textContent = 'sing-box';
-				vendorEl.style.color = 'green';
-				versionEl.textContent = 'v' + info.version;
-				versionEl.style.color = 'green';
-			} else {
-				vendorEl.textContent = _('Not detected');
-				vendorEl.style.color = 'red';
-				versionEl.textContent = '';
-			}
-			return info;
-		});
-	}
-
-	function buildUpdateRow(core, label) {
-		const remoteEl = E('strong', { 'style': 'color:gray; margin-left:8px; font-weight:normal; font-size:0.9em' }, '');
-
-		const updateBtn = registerLockable(E('button', {
-			'class': 'btn cbi-button cbi-button-action',
-			'click': ui.createHandlerFn(this, async function() {
-				if (busy) return;
-				setBusy(true);
-				remoteEl.textContent = _('Checking requirements...');
-				remoteEl.style.color = 'gray';
-
-				const start = await L.resolveDefault(callCoreUpdateStart(getChannel()), {});
-
-				const final = start.result
-					? await pollJobStatus(callCoreUpdateStatus, (st) => {
-						if (st.stage === 'downloading')
-							remoteEl.textContent = _('Downloading') + (st.version ? ' v' + st.version : '') + '...';
-						else if (st.stage === 'installing')
-							remoteEl.textContent = _('Installing (service will restart)...');
-						else
-							remoteEl.textContent = _('Checking requirements...');
-						remoteEl.style.color = 'gray';
-					}, 1500)
-					: {};
-
-				if (final.state === 'success') {
-					remoteEl.textContent = _('Updated successfully');
-					remoteEl.style.color = 'green';
-				} else {
-					remoteEl.textContent = final.message || _('Update failed.');
-					remoteEl.style.color = 'red';
-				}
-				await refreshStatus();
-				setBusy(false);
-			})
-		}, [ label ]));
-
-		return E('div', { 'style': 'cbi-value-field' }, [ updateBtn, remoteEl ]);
-	}
-
-	function buildCheckRow(core) {
-		const remoteEl = E('strong', { 'style': 'color:gray; margin-left:8px; font-weight:normal; font-size:0.9em' }, '');
-
-		const checkBtn = registerLockable(E('button', {
-			'class': 'btn cbi-button cbi-button-action',
-			'click': ui.createHandlerFn(this, async function() {
-				if (busy) return;
-				setBusy(true);
-				remoteEl.textContent = _('Checking...');
-				remoteEl.style.color = 'gray';
-				const ret = await L.resolveDefault(callCoreCheckRemote(core, getChannel()), {});
-				setBusy(false);
-				if (ret.error) {
-					remoteEl.textContent = ret.error;
-					remoteEl.style.color = 'red';
-				} else {
-					remoteEl.textContent = _('Latest') + ': v' + ret.version + (ret.prerelease ? ' (pre-release)' : '');
-					remoteEl.style.color = 'darkorange';
-				}
-			})
-		}, [ _('Check latest') ]));
-
-		return E('div', { 'style': 'cbi-value-field' }, [ checkBtn, remoteEl ]);
-	}
-
-	refreshStatus();
-
-	return {
-		vendorRow: E('div', { 'style': 'cbi-value-field' }, [ vendorEl ]),
-		versionRow: E('div', { 'style': 'cbi-value-field' }, [ versionEl ]),
-		channelRow: E('div', { 'style': 'cbi-value-field' }, [ channelSelect ]),
-		officialRow: buildUpdateRow('official', _('Update core')),
-		checkRow: buildCheckRow('official')
-	};
+		o.default = spanTemp;
+	});
 }
 
 function getRuntimeLog(o, name, _option_index, section_id, _in_table) {
@@ -276,10 +121,10 @@ function getRuntimeLog(o, name, _option_index, section_id, _in_table) {
 	case 'homeproxy':
 		section = null;
 		break;
-	case 'sing-box-c':
+	case 'hiddify-core-c':
 		section = 'config';
 		break;
-	case 'sing-box-s':
+	case 'hiddify-core-s':
 		section = 'server';
 		break;
 	}
@@ -393,45 +238,20 @@ return view.extend({
 		o = s.option(form.DummyValue, '_check_google', _('Google'));
 		o.cfgvalue = L.bind(getConnStat, this, o, 'google');
 
-		s = m.section(form.NamedSection, 'config', 'homeproxy', _('Core management'));
+		s = m.section(form.NamedSection, 'config', 'homeproxy', _('Resources management'));
 		s.anonymous = true;
 
-		let coreCtx = null;
-		const ensureCoreCtx = () => {
-			if (!coreCtx)
-				coreCtx = buildCoreContext.call(this);
-			return coreCtx;
-		};
-		function bindCoreRow(opt, key) {
-			opt.cfgvalue = () => { opt.default = ensureCoreCtx()[key]; };
-			opt.rawhtml = true;
-		}
-
-		o = s.option(form.DummyValue, '_core_vendor', _('Active core'));
-		bindCoreRow(o, 'vendorRow');
-
-		o = s.option(form.DummyValue, '_core_version', _('Current version'));
-		bindCoreRow(o, 'versionRow');
-
-		o = s.option(form.DummyValue, '_core_channel', _('Update channel'));
-		bindCoreRow(o, 'channelRow');
-
-		o = s.option(form.DummyValue, '_core_official', 'Extended');
-		bindCoreRow(o, 'officialRow');
-
-		o = s.option(form.DummyValue, '_core_check', _('Version check'));
-		bindCoreRow(o, 'checkRow');
-
-		o = s.option(form.DummyValue, '_core_source', _('Update source'));
-		o.cfgvalue = () => uci.get('homeproxy', 'config', 'core_repo') || 'xiaodandaodao/NeoHomeProxy';
-
-		o = s.option(form.DummyValue, '_dashboard', _('Dashboard'));
-		o.cfgvalue = L.bind(getDashboardUpdate, this, o);
+		o = s.option(form.DummyValue, '_china_ip4_version', _('China IPv4 list version'));
+		o.cfgvalue = L.bind(getResVersion, this, o, 'china_ip4');
 		o.rawhtml = true;
 
-		o = s.option(form.Value, 'core_repo', _('Update source'),
-			_('Repository used to fetch sing-box core updates, in <code>owner/repo</code> format. Leave empty to use the NeoHomeProxy repository.'));
-		o.placeholder = 'xiaodandaodao/NeoHomeProxy';
+		o = s.option(form.DummyValue, '_china_ip6_version', _('China IPv6 list version'));
+		o.cfgvalue = L.bind(getResVersion, this, o, 'china_ip6');
+		o.rawhtml = true;
+
+		o = s.option(form.DummyValue, '_dashboard_version', _('Dashboard version'));
+		o.cfgvalue = L.bind(getResVersion, this, o, 'dashboard');
+		o.rawhtml = true;
 
 		o = s.option(form.Value, 'github_token', _('GitHub token'));
 		o.password = true;
@@ -457,11 +277,11 @@ return view.extend({
 		o = s.option(form.DummyValue, '_homeproxy_logview');
 		o.render = L.bind(getRuntimeLog, this, o, _('HomeProxy'));
 
-		o = s.option(form.DummyValue, '_sing-box-c_logview');
-		o.render = L.bind(getRuntimeLog, this, o, _('sing-box client'));
+		o = s.option(form.DummyValue, '_hiddify-core-c_logview');
+		o.render = L.bind(getRuntimeLog, this, o, _('hiddify-core client'));
 
-		o = s.option(form.DummyValue, '_sing-box-s_logview');
-		o.render = L.bind(getRuntimeLog, this, o, _('sing-box server'));
+		o = s.option(form.DummyValue, '_hiddify-core-s_logview');
+		o.render = L.bind(getRuntimeLog, this, o, _('hiddify-core server'));
 
 		return m.render();
 	},

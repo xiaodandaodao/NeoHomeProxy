@@ -1,9 +1,19 @@
-import { mkstemp, popen, readfile, rename, writefile } from 'fs';
+/*
+ * SPDX-License-Identifier: GPL-2.0-only
+ *
+ * Copyright (C) 2023 ImmortalWrt.org
+ */
+
+import { mkstemp } from 'fs';
 import { urldecode_params } from 'luci.http';
 
+/* Global variables start */
 export const HP_DIR = '/etc/homeproxy';
 export const RUN_DIR = '/var/run/homeproxy';
+/* Global variables end */
 
+/* Utilities start */
+/* Kanged from luci-app-commands */
 export function shellQuote(s) {
 	return `'${replace(s, "'", "'\\''")}'`;
 };
@@ -56,135 +66,94 @@ export function getTime(epoch) {
 
 };
 
-export function curlGET(url, ua, proxyUrl) {
+export function wGET(url, ua) {
 	if (!url || type(url) !== 'string')
 		return null;
 
 	if (!ua)
-		ua = 'v2rayNG/2.3.2';
+		ua = 'Wget/1.21 (HomeProxy, like v2rayN)';
 
-	const maxSize = 4 * 1024 * 1024;
-	const proxyArg = proxyUrl ? `--proxy ${shellQuote(proxyUrl)} ` : '';
-
-	const outfd = popen(
-		`/usr/bin/curl -fsSL --retry 3 --retry-all-errors --retry-delay 1 ` +
-		`--connect-timeout 10 --max-time 60 ` +
-		`--max-filesize ${maxSize} ${proxyArg}-A ${shellQuote(ua)} ${shellQuote(url)} ` +
-		`2>/dev/null`
-	);
-	if (!outfd)
-		return null;
-
-	let chunks = [], total = 0, oversized = false;
-	while (true) {
-		const chunk = outfd.read(64 * 1024);
-		if (chunk === null || chunk === '')
-			break;
-		total += length(chunk);
-		if (total > maxSize) {
-			oversized = true;
-			break;
-		}
-		push(chunks, chunk);
-	}
-	const exitcode = outfd.close();
-	const output = join('', chunks);
-
-	if (exitcode !== 0 || oversized || isBinary(output))
-		return null;
-
-	return trim(output);
+	const output = executeCommand(`/usr/bin/wget -qO- --user-agent ${shellQuote(ua)} --timeout=10 ${shellQuote(url)}`) || {};
+	return trim(output.stdout);
 };
+/* Utilities end */
 
+/* String helper start */
 export function isEmpty(res) {
 	return !res || res === 'nil' || (type(res) in ['array', 'object'] && length(res) === 0);
 };
 
+export function strToBool(str) {
+	return (str === '1') || null;
+};
+
+export function strToInt(str) {
+	return !isEmpty(str) ? (int(str) || null) : null;
+};
+
+export function strToTime(str) {
+	return !isEmpty(str) ? (str + 's') : null;
+};
+
+/* Parse a duration, a bare number means seconds, empty or invalid is dropped */
+export function strToDuration(str) {
+	str = trim(str || '');
+
+	if (!length(str))
+		return null;
+
+	if (match(str, /^[0-9]+$/))
+		return str + 's';
+
+	if (match(str, /^[0-9]+(ms|s|m|h)$/))
+		return str;
+
+	return null;
+};
+
+/* UCI lists come back as array when multiple values are set, string otherwise */
 export function normalizeList(value) {
 	if (isEmpty(value))
 		return [];
+
 	return (type(value) === 'array') ? value : [value];
 };
 
-export function createNodeLabelRegistry() {
-	return {
-		'direct-out': true,
-		'block-out': true,
-		'main-out': true,
-		'main-udp-out': true
-	};
-};
-
-export function reserveUniqueLabel(used, label, fallback) {
-	let base = trim(label || '') || fallback;
-	let candidate = base;
-	let suffix = 2;
-
-	while (used[candidate])
-		candidate = `${base} (${suffix++})`;
-	used[candidate] = true;
-
-	return candidate;
-};
-
-export function synchronizeNodeLabels(uci, config, include) {
-	const used = {};
-	let changed = 0;
-
-	uci.foreach(config, 'node', (section) => {
-		if (type(include) === 'function' && !include(section)) {
-			used[trim(section.label || '') || section['.name']] = true;
-			return;
-		}
-
-		const label = reserveUniqueLabel(used, section.label, section['.name']);
-		if (section.label !== label) {
-			uci.set(config, section['.name'], 'label', label);
-			changed++;
-		}
-	});
-
-	return { changed, used };
-};
-
-export function filterExistingNodes(uci, config, value, onRemove) {
-	let nodes = normalizeList(value);
-	let result = [], seen = {};
-
-	for (let node in nodes) {
-		if (isEmpty(node) || seen[node])
-			continue;
-		seen[node] = true;
-
-		if (uci.get(config, node) !== 'node') {
-			if (type(onRemove) === 'function')
-				onRemove(node);
-			continue;
-		}
-
-		push(result, node);
-	}
-
-	return result;
-};
-
+/*
+ * Drop references to nodes that no longer exist from the URLTest lists (the
+ * main node group and the application routing rules) and fall back to the
+ * first available node when the configured main node itself is gone.
+ */
 export function reconcileUrltestNodes(uci, config, logger) {
 	let changed = false, removed = 0;
 
 	function log(message) {
 		if (type(logger) === 'function')
 			logger(message);
-	};
+	}
+
+	function nodeExists(id) {
+		const cfg = uci.get_all(config, id);
+
+		return type(cfg) === 'object' && cfg['.type'] === 'node';
+	}
 
 	function reconcileList(section, option) {
-		const current = uci.get(config, section, option);
-		const normalized = normalizeList(current);
-		const available = filterExistingNodes(uci, config, normalized, (node) => {
+		const current = normalizeList(uci.get(config, section, option));
+
+		if (!length(current))
+			return [];
+
+		const available = filter(current, (id) => {
+			if (nodeExists(id))
+				return true;
+
 			removed++;
-			log(sprintf('Node %s is gone, removing it from %s.%s.', node, section, option));
+			log(sprintf('Group member %s is unavailable; removing it from %s.%s.', id, section, option));
+			return false;
 		});
 
-		if (sprintf('%J', normalized) !== sprintf('%J', available)) {
+		if (sprintf('%J', current) !== sprintf('%J', available)) {
 			if (length(available))
 				uci.set(config, section, option, available);
 			else
@@ -193,88 +162,108 @@ export function reconcileUrltestNodes(uci, config, logger) {
 		}
 
 		return available;
-	};
+	}
 
-	function fallbackFirstNode() {
-		return uci.get_first(config, 'node') || 'nil';
-	};
+	const mainNodes = reconcileList('config', 'main_urltest_nodes');
+	const mainFallbackNodes = reconcileList('config', 'main_fallback_nodes');
+	const mainBalancerNodes = reconcileList('config', 'main_balancer_nodes');
 
-	const main_node = uci.get(config, 'config', 'main_node') || 'nil';
-	if (main_node === 'urltest') {
-		const mainNodes = reconcileList('config', 'main_urltest_nodes');
-		if (!length(mainNodes)) {
-			const fallback = fallbackFirstNode();
-			uci.set(config, 'config', 'main_node', fallback);
+	/* reusable node groups: prune stale members and remember the empty ones */
+	const emptyGroups = {};
+	uci.foreach(config, 'group', (section) => {
+		const label = trim(section.label || '');
+		const members = reconcileList(section['.name'], 'nodes');
+
+		if (!length(label))
+			return;
+
+		if (section.enabled === '0' || !length(members))
+			emptyGroups[label] = true;
+	});
+
+	/* application routing rules */
+	uci.foreach(config, 'app_rule', (section) => {
+		const available = reconcileList(section['.name'], 'urltest_nodes');
+		const fallbackAvailable = reconcileList(section['.name'], 'fallback_nodes');
+		const balancerAvailable = reconcileList(section['.name'], 'balancer_nodes');
+		const node = section.node;
+		const label = trim(section.custom_service_name || '') || section.source || section['.name'];
+
+		/* An empty group would silently use the main node at runtime,
+		   reflect that in the configuration as well */
+		if ((node === 'urltest' && !length(available)) ||
+		    (node === 'fallback' && !length(fallbackAvailable)) ||
+		    (node === 'balancer' && !length(balancerAvailable))) {
+			uci.set(config, section['.name'], 'node', 'main-out');
 			changed = true;
-			log((fallback === 'nil') ?
-				'Main URLTest group is empty; disabling the client.' :
-				sprintf('Main URLTest group is empty; switching main node to %s.', fallback));
+			log(sprintf('Routing rule "%s" has no node left; falling back to the main node.', label));
+			return;
 		}
-	} else if (main_node !== 'nil' && uci.get(config, main_node) !== 'node') {
-		const fallback = fallbackFirstNode();
+
+		/* a reusable node group is referenced as group:<label> */
+		if (length(node) > 6 && substr(node, 0, 6) === 'group:') {
+			const group_label = substr(node, 6);
+
+			if (emptyGroups[group_label]) {
+				uci.set(config, section['.name'], 'node', 'main-out');
+				changed = true;
+				log(sprintf('Routing rule "%s" node group "%s" is empty or gone; falling back to the main node.', label, group_label));
+			}
+
+			return;
+		}
+
+		if (isEmpty(node) || node in ['main-out', 'urltest', 'fallback', 'balancer', 'direct-out', 'reject-out', 'tailscale'])
+			return;
+
+		if (!nodeExists(node)) {
+			uci.set(config, section['.name'], 'node', 'main-out');
+			changed = true;
+			log(sprintf('Node %s is unavailable; routing rule "%s" falls back to the main node.', node, label));
+		}
+	});
+
+	const mainNode = uci.get(config, 'config', 'main_node');
+
+	const mainGroupEmpty = (mainNode === 'urltest' && !length(mainNodes)) ||
+		(mainNode === 'fallback' && !length(mainFallbackNodes)) ||
+		(mainNode === 'balancer' && !length(mainBalancerNodes));
+
+	if (mainGroupEmpty) {
+		const fallback = uci.get_first(config, 'node') || 'nil';
 		uci.set(config, 'config', 'main_node', fallback);
 		changed = true;
 		log((fallback === 'nil') ?
-			'Main node is gone; disabling the client.' :
-			sprintf('Main node is gone; switching main node to %s.', fallback));
-	}
-
-	const main_udp_node = uci.get(config, 'config', 'main_udp_node') || 'nil';
-	if (main_udp_node === 'urltest') {
-		const mainUdpNodes = reconcileList('config', 'main_udp_urltest_nodes');
-		if (!length(mainUdpNodes)) {
-			uci.set(config, 'config', 'main_udp_node', 'same');
-			changed = true;
-			log('Main UDP URLTest group is empty; falling back to using the main node for UDP.');
-		}
-	} else if (main_udp_node !== 'nil' && main_udp_node !== 'same' && uci.get(config, main_udp_node) !== 'node') {
-		uci.set(config, 'config', 'main_udp_node', 'same');
+			'Main group is empty; disabling the client.' :
+			sprintf('Main group is empty; switching to node %s.', fallback));
+	} else if (!isEmpty(mainNode) && mainNode !== 'nil' && mainNode !== 'urltest' &&
+	           mainNode !== 'fallback' && mainNode !== 'balancer' && !nodeExists(mainNode)) {
+		const fallback = uci.get_first(config, 'node') || 'nil';
+		uci.set(config, 'config', 'main_node', fallback);
 		changed = true;
-		log('Main UDP node is gone; falling back to using the main node for UDP.');
+		log((fallback === 'nil') ?
+			'Main node is unavailable; disabling the client.' :
+			sprintf('Main node %s is unavailable; switching to node %s.', mainNode, fallback));
 	}
-
-	/* Named node groups: shared urltest groups referenced by proxy rules */
-	const groupMembers = {};
-	uci.foreach(config, 'group', (cfg) => {
-		if (cfg.enabled !== '1' || isEmpty(cfg.label))
-			return;
-
-		const members = reconcileList(cfg['.name'], 'nodes');
-		groupMembers[cfg.label] = length(members) > 0;
-	});
-
-	uci.foreach(config, 'app_rule', (cfg) => {
-		const label = trim(cfg.custom_service_name || '') || cfg.source || cfg['.name'];
-		const node = cfg.node || 'main-out';
-
-		if (node === 'urltest') {
-			const ruleNodes = reconcileList(cfg['.name'], 'urltest_nodes');
-			if (!length(ruleNodes)) {
-				uci.set(config, cfg['.name'], 'node', 'main-out');
-				changed = true;
-				log(sprintf('Proxy Rule "%s" URLTest group is empty; falling back to the main node.', label));
-			}
-		} else if (length(node) > 6 && substr(node, 0, 6) === 'group:') {
-			const group_label = substr(node, 6);
-			if (!groupMembers[group_label]) {
-				uci.set(config, cfg['.name'], 'node', 'main-out');
-				changed = true;
-				log(sprintf('Proxy Rule "%s" node group "%s" is empty or gone; falling back to the main node.', label, group_label));
-			}
-		} else if (node !== 'main-out' && node !== 'direct-out' && node !== 'reject-out' && uci.get(config, node) !== 'node') {
-			uci.set(config, cfg['.name'], 'node', 'main-out');
-			changed = true;
-			log(sprintf('Proxy Rule "%s" node is gone; falling back to the main node.', label));
-		}
-	});
 
 	return { changed, removed };
 };
 
+/* Values the core models as a range: "number" or "from-to" */
+export function rangeValue(v) {
+	v = trim(v || '');
+	if (!length(v) || !match(v, /^[0-9]+(-[0-9]+)?$/))
+		return null;
+
+	return v;
+};
+
+/* XHTTP padding range, empty or "0-0" falls back to the core default */
 export function xhttpPadding(v) {
 	return (isEmpty(v) || v === '0' || v === '0-0') ? '100-1000' : v;
 };
 
+/* Parse a "Key: Value" list into a headers object */
 export function parseHeaderList(list) {
 	if (isEmpty(list))
 		return null;
@@ -292,29 +281,6 @@ export function parseHeaderList(list) {
 	}
 
 	return length(keys(headers)) ? headers : null;
-};
-
-export function strToBool(str) {
-	return (str === '1') || null;
-};
-
-export function strToInt(str) {
-	return !isEmpty(str) ? (int(str) || null) : null;
-};
-
-export function strToTime(str) {
-	return !isEmpty(str) ? (str + 's') : null;
-};
-
-export function atomicWrite(path, content) {
-	const tmp = `${path}.tmp`;
-	if (writefile(tmp, content) === null)
-		return false;
-	if (!rename(tmp, path)) {
-		system(`rm -f ${shellQuote(tmp)}`);
-		return false;
-	}
-	return true;
 };
 
 export function removeBlankAttrs(res) {
@@ -342,6 +308,12 @@ export function removeBlankAttrs(res) {
 	return content;
 };
 
+export function validateHostname(hostname) {
+	return (match(hostname, /^[a-zA-Z0-9_]+$/) != null ||
+		(match(hostname, /^[a-zA-Z0-9_][a-zA-Z0-9_%-.]*[a-zA-Z0-9]$/) &&
+			match(hostname, /[^0-9.]/)));
+};
+
 export function validation(datatype, data) {
 	if (!datatype || !data)
 		return null;
@@ -349,7 +321,9 @@ export function validation(datatype, data) {
 	const ret = system(`/sbin/validate_data ${shellQuote(datatype)} ${shellQuote(data)} 2>/dev/null`);
 	return (ret === 0);
 };
+/* String helper end */
 
+/* String parser start */
 export function decodeBase64Str(str) {
 	if (isEmpty(str))
 		return null;
@@ -424,7 +398,7 @@ export function parseURL(url) {
 			return '';
 		});
 
-		if (match(objurl.userinfo, /^[A-Za-z0-9\+\-\_\.]+$/)) {
+		if (match(objurl.userinfo, /^([A-Za-z0-9\+\-\_\.]|%[A-Za-z0-9]{2})+$/)) {
 			objurl.username = objurl.userinfo;
 			delete objurl.userinfo;
 		} else {
@@ -441,172 +415,4 @@ export function parseURL(url) {
 
 	return objurl;
 };
-
-const JOBS_DIR = `${RUN_DIR}/jobs`;
-
-function jobEsc(s) {
-	return replace(replace('' + (s ?? ''), '\\', '\\\\'), '"', '\\"');
-};
-
-export function jobWrite(name, state, stage, message, version) {
-	system(`mkdir -p ${shellQuote(JOBS_DIR)}`);
-
-	let fields = [ `"ts":"${time()}"`, `"state":"${jobEsc(state)}"`, `"stage":"${jobEsc(stage)}"` ];
-	if (message) push(fields, `"message":"${jobEsc(message)}"`);
-	if (version) push(fields, `"version":"${jobEsc(version)}"`);
-
-	atomicWrite(`${JOBS_DIR}/${name}.json`, '{' + join(',', fields) + '}');
-};
-
-export function jobRead(name) {
-	const raw = readfile(`${JOBS_DIR}/${name}.json`);
-	if (!raw)
-		return { state: 'idle' };
-
-	try {
-		const parsed = json(raw);
-		return (type(parsed) === 'object') ? parsed : { state: 'idle' };
-	} catch (e) {
-		return { state: 'idle' };
-	}
-};
-
-export const CORE_REPO_OFFICIAL = 'shtorm-7/sing-box-extended';
-
-/* NeoHomeProxy 自建更新源：核心 tarball 由本仓库的 CI 发布 */
-export const CORE_REPO_NEO = 'xiaodandaodao/NeoHomeProxy';
-
-export function coreDetectArch() {
-	const os_rel = readfile('/etc/os-release') || '';
-	const m = match(os_rel, /OPENWRT_ARCH="?([^"\n]+)"?/);
-	return m ? trim(m[1]) : '';
-};
-
-export const CORE_GOARCH_MAP = {
-	'x86_64': 'amd64',
-	'i386_pentium4': '386', 'i386_pentium-mmx': '386',
-	'aarch64_generic': 'arm64', 'aarch64_cortex-a53': 'arm64',
-	'aarch64_cortex-a72': 'arm64', 'aarch64_cortex-a76': 'arm64',
-	'arm_cortex-a7': 'armv7', 'arm_cortex-a7_neon-vfpv4': 'armv7',
-	'arm_cortex-a7_vfpv4': 'armv7', 'arm_cortex-a8_vfpv3': 'armv7',
-	'arm_cortex-a9': 'armv7', 'arm_cortex-a9_vfpv3-d16': 'armv7',
-	'arm_cortex-a15_neon-vfpv4': 'armv7',
-	'arm_arm1176jzf-s_vfp': 'armv6', 'arm_mpcore': 'armv6',
-	'arm_xscale': 'armv5', 'arm_arm926ej-s': 'armv5', 'arm_fa526': 'armv5',
-	'mipsel_24kc': 'mipsle', 'mipsel_74kc': 'mipsle', 'mipsel_mips32': 'mipsle',
-	'mips_24kc': 'mips', 'mips_4kec': 'mips', 'mips_mips32': 'mips',
-	'mips64_octeonplus': 'mips64', 'mips64_mips64r2': 'mips64',
-	'mips64el_mips64r2': 'mips64le',
-	'riscv64_generic': 'riscv64',
-	'loongarch64_generic': 'loong64'
-};
-
-export function coreGoarch(owrt_arch) {
-	if (owrt_arch in CORE_GOARCH_MAP) return CORE_GOARCH_MAP[owrt_arch];
-	if (match(owrt_arch, /^aarch64/)) return 'arm64';
-	if (match(owrt_arch, /^arm_cortex/)) return 'armv7';
-	if (match(owrt_arch, /^mipsel/)) return 'mipsle';
-	if (match(owrt_arch, /^mips_/)) return 'mips';
-	if (match(owrt_arch, /^mips64el/)) return 'mips64le';
-	if (match(owrt_arch, /^mips64/)) return 'mips64';
-	if (match(owrt_arch, /^riscv64/)) return 'riscv64';
-	if (match(owrt_arch, /^loongarch64/)) return 'loong64';
-	if (match(owrt_arch, /^i386/)) return '386';
-	return null;
-};
-
-export function coreGhTokenHeader() {
-	let token = null;
-	const fd = popen('uci -q get homeproxy.config.github_token 2>/dev/null');
-	if (fd) { token = trim(fd.read('all')); fd.close(); }
-	return (token && length(token)) ? `-H ${shellQuote(`Authorization: Bearer ${token}`)}` : '';
-};
-
-export function coreFetchJson(url) {
-	const token_hdr = coreGhTokenHeader();
-	const fd = popen(`/usr/bin/curl -4 -fsSL --connect-timeout 10 --max-time 15 ${token_hdr} ${shellQuote(url)} 2>/dev/null`);
-	if (!fd) return null;
-	const raw = trim(fd.read('all')); fd.close();
-	if (!length(raw)) return null;
-
-	try { return json(raw); } catch (e) { return null; }
-};
-
-export function coreFetchRelease(repo, channel) {
-	if (channel === 'latest') {
-		const data = coreFetchJson(`https://api.github.com/repos/${repo}/releases?per_page=1`);
-		return (type(data) === 'array' && length(data)) ? data[0] : null;
-	}
-
-	const data = coreFetchJson(`https://api.github.com/repos/${repo}/releases/latest`);
-	if (data?.tag_name) return data;
-
-	const list = coreFetchJson(`https://api.github.com/repos/${repo}/releases?per_page=30`);
-	if (type(list) === 'array')
-		for (let rel in list)
-			if (rel?.tag_name && !rel.prerelease && !rel.draft)
-				return rel;
-
-	return null;
-};
-
-export function coreRepo() {
-	const fd = popen('uci -q get homeproxy.config.core_repo 2>/dev/null');
-	let repo = null;
-	if (fd) { repo = trim(fd.read('all')); fd.close(); }
-	return (repo && length(repo)) ? repo : CORE_REPO_NEO;
-};
-
-export function coreFetchReleaseList(repo, channel) {
-	const list = coreFetchJson(`https://api.github.com/repos/${repo}/releases?per_page=30`);
-	if (type(list) !== 'array' || !length(list))
-		return [];
-
-	/* stable 只看正式版；latest 连预发布一起看。
-	 * 两种都返回整个列表（由新到旧），
-	 * 因为本仓库的 release 是混装的，只取最新一个会落到 homeproxy 包上。 */
-	if (channel === 'stable')
-		return filter(list, (rel) => rel?.tag_name && !rel.prerelease && !rel.draft);
-
-	return list;
-};
-
-/*
- * 在若干个 release 中找出带「linux + 架构 + tar.gz」资产的第一个。
- * 仓库里同时存在 homeproxy 包与 sing-box 核心的 release，
- * 只能逐个 release 扫描，不能只看最新的那一个。
- */
-export function coreArchMatches(filename, goarch) {
-	return !!match(filename, regexp('(^|[-_.])' + goarch + '($|[-_.])'));
-};
-
-export function corePickAsset(assets, goarch) {
-	let candidates = [];
-
-	for (let asset in (assets || [])) {
-		const n = asset?.name || '';
-		if (!match(n, /linux/i)) continue;
-		if (match(n, /openwrt|alpine|\.apk$|\.deb$|\.rpm$/i)) continue;
-		if (!match(n, /\.(tar\.gz|tgz)$/i)) continue;
-		if (!coreArchMatches(n, goarch)) continue;
-		push(candidates, asset);
-	}
-
-	let chosen = null;
-	for (let a in candidates)
-		if (match(a?.name, /musl/i)) { chosen = a; break; }
-	if (!chosen) chosen = candidates[0];
-
-	return chosen;
-};
-
-export function coreFindAsset(repo, channel, goarch) {
-	for (let rel in coreFetchReleaseList(repo, channel)) {
-		const chosen = corePickAsset(rel?.assets, goarch);
-		if (chosen)
-			return { release: rel, asset: chosen };
-	}
-
-	return null;
-};
-
+/* String parser end */

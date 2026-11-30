@@ -1,4 +1,4 @@
-#!/usr/bin/ucode -S
+#!/usr/bin/ucode
 
 'use strict';
 
@@ -10,13 +10,25 @@ const cfgname = 'homeproxy';
 const uci = cursor();
 uci.load(cfgname);
 
-const main_node = uci.get(cfgname, 'config', 'main_node') || 'nil';
+const proxy_mode = uci.get(cfgname, 'config', 'proxy_mode') || 'redirect_tproxy';
 
-const outbound_node = main_node;
+let outbound_node, tun_name;
+if (match(proxy_mode, /tun/)) {
+	outbound_node = uci.get(cfgname, 'config', 'main_node') || 'nil';
+
+	if (outbound_node !== 'nil')
+		tun_name = uci.get(cfgname, 'infra', 'tun_name') || 'singtun0';
+}
+
 const server_enabled = uci.get(cfgname, 'server', 'enabled');
 
 let forward = [],
     input = [];
+
+if (tun_name) {
+	push(forward, `oifname ${tun_name} counter accept comment "!${cfgname}: accept tun forward"`);
+	push(input ,`iifname ${tun_name} counter accept comment "!${cfgname}: accept tun input"`);
+}
 
 if (server_enabled === '1') {
 	uci.foreach(cfgname, 'server', (s) => {
@@ -28,6 +40,8 @@ if (server_enabled === '1') {
 	});
 }
 
-writefile(RUN_DIR + '/fw4_forward.nft', isEmpty(forward) ? '' : (join('\n', forward) + '\n'));
+if (!isEmpty(forward))
+	writefile(RUN_DIR + '/fw4_forward.nft', join('\n', forward) + '\n');
 
-writefile(RUN_DIR + '/fw4_input.nft', isEmpty(input) ? '' : (join('\n', input) + '\n'));
+if (!isEmpty(input))
+	writefile(RUN_DIR + '/fw4_input.nft', join('\n', input) + '\n');

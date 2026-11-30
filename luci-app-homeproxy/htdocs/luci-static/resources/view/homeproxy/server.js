@@ -1,3 +1,8 @@
+/*
+ * SPDX-License-Identifier: GPL-2.0-only
+ *
+ * Copyright (C) 2022-2025 ImmortalWrt.org
+ */
 
 'use strict';
 'require form';
@@ -20,7 +25,7 @@ const callServiceList = rpc.declare({
 const CBIGenValue = form.Value.extend({
 	__name__: 'CBI.GenValue',
 
-	renderWidget() {
+	renderWidget(/* ... */) {
 		let node = form.Value.prototype.renderWidget.apply(this, arguments);
 
 		if (!this.password)
@@ -40,14 +45,14 @@ function getServiceStatus() {
 	return L.resolveDefault(callServiceList('homeproxy'), {}).then((res) => {
 		let isRunning = false;
 		try {
-			isRunning = res['homeproxy']['instances']['sing-box-s']['running'];
+			isRunning = res['homeproxy']['instances']['hiddify-core-s']['running'];
 		} catch (e) { }
 		return isRunning;
 	});
 }
 
 function renderStatus(isRunning, version) {
-	let spanTemp = '<em><span style="color:%s"><strong>%s (sing-box v%s) %s</strong></span></em>';
+	let spanTemp = '<em><span style="color:%s"><strong>%s (hiddify-core v%s) %s</strong></span></em>';
 	let renderHTML;
 	if (isRunning)
 		renderHTML = spanTemp.format('green', _('HomeProxy Server'), version, _('RUNNING'));
@@ -64,15 +69,15 @@ function handleGenKey(option) {
 		return this.map.findElement('id', 'widget.' + this.cbid(section_id).replace(/\.[^\.]+$/, '.') + option);
 	}, this);
 
-	const callSingBoxGenerator = rpc.declare({
+	const callCoreGenerator = rpc.declare({
 		object: 'luci.homeproxy',
-		method: 'singbox_generator',
+		method: 'core_generator',
 		params: ['type', 'params'],
 		expect: { '': {} }
 	});
 
 	if (typeof option === 'object') {
-		return callSingBoxGenerator(option.type, option.params).then((res) => {
+		return callCoreGenerator(option.type, option.params).then((res) => {
 			if (res.result)
 				option.callback.call(this, res.result).forEach(([k, v]) => {
 					widget(k).value = v ?? '';
@@ -99,6 +104,7 @@ function handleGenKey(option) {
 				password = hp.generateRand('hex', 16);
 				break;
 		}
+		/* AEAD */
 		((length) => {
 			if (length && length > 0)
 				password = hp.generateRand('base64', length);
@@ -121,7 +127,7 @@ return view.extend({
 		let features = data[1];
 
 		m = new form.Map('homeproxy', _('HomeProxy Server'),
-			_('The modern ImmortalWrt proxy platform for ARM64/AMD64.'));
+			_('The modern ImmortalWrt proxy platform for ARM64/AMD64. Powered by Hiddify-Core'));
 
 		s = m.section(form.TypedSection);
 		s.render = function() {
@@ -234,18 +240,13 @@ return view.extend({
 		}
 		o.modalonly = true;
 
+		/* AnyTLS config */
 		o = s.option(form.DynamicList, 'anytls_padding_scheme', _('Padding scheme'),
 			_('AnyTLS padding scheme in array.'));
 		o.depends('type', 'anytls');
 		o.modalonly = true;
 
-		o = s.option(form.ListValue, 'hysteria_protocol', _('Protocol'));
-		o.value('udp');
-		o.default = 'udp';
-		o.depends('type', 'hysteria');
-		o.rmempty = false;
-		o.modalonly = true;
-
+		/* Hysteria (2) config start */
 		o = s.option(form.Value, 'hysteria_down_mbps', _('Max download speed'),
 			_('Max download speed in Mbps.'));
 		o.datatype = 'uinteger';
@@ -288,14 +289,14 @@ return view.extend({
 		o = s.option(form.Value, 'hysteria_recv_window_conn', _('QUIC stream receive window'),
 			_('The QUIC stream-level flow control window for receiving data.'));
 		o.datatype = 'uinteger';
-		o.default = '15728640';
+		o.default = '67108864';
 		o.depends('type', 'hysteria');
 		o.modalonly = true;
 
 		o = s.option(form.Value, 'hysteria_recv_window_client', _('QUIC connection receive window'),
 			_('The QUIC connection-level flow control window for receiving data.'));
 		o.datatype = 'uinteger';
-		o.default = '67108864';
+		o.default = '15728640';
 		o.depends('type', 'hysteria');
 		o.modalonly = true;
 
@@ -320,7 +321,9 @@ return view.extend({
 			_('HTTP3 server behavior when authentication fails.<br/>A 404 page will be returned if empty.'));
 		o.depends('type', 'hysteria2');
 		o.modalonly = true;
+		/* Hysteria (2) config end */
 
+		/* Shadowsocks config */
 		o = s.option(form.ListValue, 'shadowsocks_encrypt_method', _('Encrypt method'));
 		for (let i of hp.shadowsocks_encrypt_methods)
 			o.value(i);
@@ -328,6 +331,7 @@ return view.extend({
 		o.depends('type', 'shadowsocks');
 		o.modalonly = true;
 
+		/* Tuic config start */
 		o = s.option(CBIGenValue, 'uuid', _('UUID'));
 		o.password = true;
 		o.depends('type', 'tuic');
@@ -364,16 +368,12 @@ return view.extend({
 		o.default = '10';
 		o.depends('type', 'tuic');
 		o.modalonly = true;
+		/* Tuic config end */
 
+		/* VLESS / VMess config start */
 		o = s.option(form.ListValue, 'vless_flow', _('Flow'));
 		o.value('', _('None'));
 		o.value('xtls-rprx-vision');
-		o.depends('type', 'vless');
-		o.modalonly = true;
-
-		o = s.option(form.Value, 'vless_decryption', _('Decryption'),
-			_('Post-quantum VLESS decryption (Xray-core vlessenc), the server-side private key counterpart of the client\'s Encryption. Leave empty to disable (<code>none</code>).'));
-		o.password = true;
 		o.depends('type', 'vless');
 		o.modalonly = true;
 
@@ -382,7 +382,9 @@ return view.extend({
 		o.datatype = 'uinteger';
 		o.depends('type', 'vmess');
 		o.modalonly = true;
+		/* VMess config end */
 
+		/* Transport config start */
 		o = s.option(form.ListValue, 'transport', _('Transport'),
 			_('No TCP transport, plain HTTP is merged into the HTTP transport.'));
 		o.value('', _('None'));
@@ -402,7 +404,7 @@ return view.extend({
 			else if (value === 'quic')
 				desc.innerHTML = _('No additional encryption support: It\'s basically duplicate encryption.');
 			else if (value === 'xhttp')
-				desc.innerHTML = _('Xray-core XHTTP transport. Requires a sing-box core with XHTTP support.');
+				desc.innerHTML = _('Xray-core XHTTP transport. Requires a hiddify-core build with XHTTP support.');
 			else
 				desc.innerHTML = _('No TCP transport, plain HTTP is merged into the HTTP transport.');
 
@@ -416,10 +418,14 @@ return view.extend({
 		}
 		o.modalonly = true;
 
+		/* gRPC config start */
 		o = s.option(form.Value, 'grpc_servicename', _('gRPC service name'));
 		o.depends('transport', 'grpc');
 		o.modalonly = true;
 
+		/* gRPC config end */
+
+		/* HTTP(Upgrade) config start */
 		o = s.option(form.DynamicList, 'http_host', _('Host'));
 		o.datatype = 'hostname';
 		o.depends('transport', 'http');
@@ -453,7 +459,9 @@ return view.extend({
 			o.depends('transport', 'grpc');
 			o.modalonly = true;
 		}
+		/* HTTP config end */
 
+		/* WebSocket config start */
 		o = s.option(form.Value, 'ws_host', _('Host'));
 		o.depends('transport', 'ws');
 		o.modalonly = true;
@@ -476,7 +484,9 @@ return view.extend({
 		o.value('Sec-WebSocket-Protocol');
 		o.depends('transport', 'ws');
 		o.modalonly = true;
+		/* WebSocket config end */
 
+		/* XHTTP config start */
 		o = s.option(form.ListValue, 'xhttp_mode', _('XHTTP mode'));
 		o.value('', _('auto'));
 		o.value('packet-up');
@@ -498,37 +508,8 @@ return view.extend({
 		o.depends('transport', 'xhttp');
 		o.modalonly = true;
 
-		o = s.option(form.DynamicList, 'xhttp_trusted_x_forwarded_for', _('Trusted X-Forwarded-For'),
-			_('IPs/CIDRs of trusted reverse proxies allowed to set the client IP via X-Forwarded-For.'));
-		o.depends('transport', 'xhttp');
-		o.modalonly = true;
-
-		o = s.option(form.ListValue, 'xhttp_congestion_controller', _('Congestion controller'),
-			_('h3 (QUIC/HTTP3) only.'));
-		o.value('', _('default'));
-		o.value('bbr');
-		o.value('bbr_standard');
-		o.value('bbr2');
-		o.value('bbr2_variant');
-		o.value('cubic');
-		o.value('reno');
-		o.depends('transport', 'xhttp');
-		o.modalonly = true;
-
-		o = s.option(form.Value, 'xhttp_cwnd', _('Initial congestion window'),
-			_('h3 only. Initial congestion window in packets. Default 32.'));
-		o.datatype = 'uinteger';
-		o.depends('transport', 'xhttp');
-		o.modalonly = true;
-
 		o = s.option(form.DynamicList, 'xhttp_headers', _('Headers'),
 			_('Extra HTTP request/response headers, one <code>Key: Value</code> pair per line.'));
-		o.depends('transport', 'xhttp');
-		o.modalonly = true;
-
-		o = s.option(form.Value, 'xhttp_server_max_header_bytes', _('Max header bytes'),
-			_('Limits the size of HTTP request headers accepted by the server. Default <code>8192</code>.'));
-		o.datatype = 'uinteger';
 		o.depends('transport', 'xhttp');
 		o.modalonly = true;
 
@@ -625,7 +606,11 @@ return view.extend({
 			_('stream-up mode only, server side, e.g. <code>20-80</code>.'));
 		o.depends('transport', 'xhttp');
 		o.modalonly = true;
+		/* XHTTP config end */
 
+		/* Transport config end */
+
+		/* Mux config start */
 		o = s.option(form.Flag, 'multiplex', _('Multiplex'));
 		o.depends('type', 'shadowsocks');
 		o.depends('type', 'trojan');
@@ -655,7 +640,9 @@ return view.extend({
 			o.depends('multiplex_brutal', '1');
 			o.modalonly = true;
 		}
+		/* Mux config end */
 
+		/* TLS config start */
 		o = s.option(form.Flag, 'tls', _('TLS'));
 		o.depends('type', 'anytls');
 		o.depends('type', 'http');
@@ -966,7 +953,9 @@ return view.extend({
 		o.rows = 3;
 		o.depends('tls', '1');
 		o.modalonly = true;
+		/* TLS config end */
 
+		/* Extra settings start */
 		o = s.option(form.Flag, 'tcp_fast_open', _('TCP fast open'),
 			_('Enable tcp fast open for listener.'));
 		o.depends({'network': 'udp', '!reverse': true});
@@ -1005,6 +994,7 @@ return view.extend({
 		o = s.option(form.Flag, 'reuse_addr', _('Reuse address'),
 			_('Reuse listener address.'));
 		o.modalonly = true;
+		/* Extra settings end */
 
 		return m.render();
 	}

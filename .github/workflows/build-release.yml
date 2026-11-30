@@ -1,4 +1,4 @@
-name: Build & Release
+name: Build Release (HP&SB)
 
 on:
   workflow_dispatch:
@@ -31,97 +31,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
   build-homeproxy:
-    name: Build homeproxy (apk/ipk)
-    needs: tag
-    runs-on: ubuntu-latest
-    env:
-      APK_SIGN_KEY: ''
-    steps:
-      - name: Checkout source tree
-        uses: actions/checkout@v6
-
-      - name: Checkout apk
-        uses: actions/checkout@v6
-        with:
-          repository: 'alpinelinux/apk-tools'
-          path: 'apk-tools'
-          fetch-depth: 0
-          ref: 'b5a31c0d865342ad80be10d68f1bb3d3ad9b0866'
-
-      - name: Checkout po2lmo
-        uses: actions/checkout@v6
-        with:
-          repository: 'openwrt/luci'
-          path: 'po2lmo'
-          sparse-checkout: 'modules/luci-base/src'
-
-      - name: Setup dependencies
-        env:
-          DEBIAN_FRONTEND: noninteractive
-        run: |
-          sudo -E rm -rf /var/lib/man-db/auto-update
-          sudo -E apt-get update -qq
-          sudo -E apt-get install -y build-essential curl fakeroot libssl-dev lua5.1 meson ninja-build jq unzip
-
-          pushd apk-tools
-          meson setup build \
-            -Db_lto=true \
-            -Dcompressed-help=false \
-            -Ddocs=disabled \
-            -Dhelp=enabled \
-            -Dlua_version=5.1 \
-            -Ddefault_library=static \
-            -Durl_backend=libfetch \
-            -Dzstd=false \
-            -Dpython=disabled \
-            -Dtests=disabled \
-            -Dcrypto_backend=openssl
-          ninja -C build
-          sudo -E meson install -C build --strip
-          popd
-
-          pushd po2lmo/modules/luci-base/src
-          make po2lmo
-          sudo -E install -m0755 -s po2lmo /usr/local/bin/po2lmo
-          popd
-
-          curl -fLO "https://raw.githubusercontent.com/openwrt/openwrt/master/scripts/ipkg-build"
-          sudo install -m0755 ipkg-build /usr/local/bin/ipkg-build
-
-      - name: Setup APK signing key
-        run: |
-          if [ -n "${{ secrets.APK_SIGNING_KEY }}" ]; then
-            echo "${{ secrets.APK_SIGNING_KEY }}" > /tmp/apk-signing.key
-            chmod 600 /tmp/apk-signing.key
-            openssl rsa -in /tmp/apk-signing.key -pubout -out .github/homeproxy.pub 2>/dev/null || \
-            openssl ec  -in /tmp/apk-signing.key -pubout -out .github/homeproxy.pub 2>/dev/null || true
-            echo "APK_SIGN_KEY=/tmp/apk-signing.key" >> $GITHUB_ENV
-          else
-            echo "No APK_SIGNING_KEY secret set — building unsigned package"
-          fi
-
-      - name: Build apk/ipk file
-        run: |
-          pushd .github
-          fakeroot bash build-ipk.sh apk workflow_dispatch
-          fakeroot bash build-ipk.sh ipk workflow_dispatch
-          popd
-
-      - name: Collect package
-        run: |
-          mkdir -p "$RUNNER_TEMP/output"
-          cp -p .github/*.apk .github/*.ipk "$RUNNER_TEMP/output/"
-          [ -f .github/homeproxy.pub ] && cp -p .github/homeproxy.pub "$RUNNER_TEMP/output/" || true
-
-      - name: Upload package
-        uses: actions/upload-artifact@v4
-        with:
-          name: homeproxy-packages
-          path: ${{ runner.temp }}/output
-          if-no-files-found: error
-
-  build-singbox:
-    name: Build Sing-Box (${{ matrix.platform_name }}, ${{ matrix.pkg_format }})
+    name: Build homeproxy (${{ matrix.platform_name }}, ${{ matrix.pkg_format }})
     needs: tag
     runs-on: ubuntu-latest
     timeout-minutes: 360
@@ -137,7 +47,6 @@ jobs:
             sdk_prefix: immortalwrt-sdk-qualcommax-ipq60xx_
             target: qualcommax
             subtarget: ipq60xx
-            replace_golang: false
           - platform_name: AMD64
             pkg_format: apk
             arch_suffix: x86_64
@@ -146,25 +55,22 @@ jobs:
             sdk_prefix: immortalwrt-sdk-x86-64_
             target: x86
             subtarget: '64'
-            replace_golang: false
           - platform_name: ARM64
             pkg_format: ipk
             arch_suffix: arm64
-            sdk_base: releases/24.10.6
+            sdk_base: releases/24.10-SNAPSHOT
             sdk_path: qualcommax/ipq807x
-            sdk_prefix: immortalwrt-sdk-24.10.6-qualcommax-ipq807x_gcc-13.3.0_
+            sdk_prefix: immortalwrt-sdk-24.10-SNAPSHOT-qualcommax-ipq807x_gcc-13.3.0_
             target: qualcommax
             subtarget: ipq807x
-            replace_golang: true
           - platform_name: AMD64
             pkg_format: ipk
             arch_suffix: x86_64
-            sdk_base: releases/24.10.6
+            sdk_base: releases/24.10-SNAPSHOT
             sdk_path: x86/64
-            sdk_prefix: immortalwrt-sdk-24.10.6-x86-64_gcc-13.3.0_
+            sdk_prefix: immortalwrt-sdk-24.10-SNAPSHOT-x86-64_gcc-13.3.0_
             target: x86
             subtarget: '64'
-            replace_golang: true
 
     env:
       SDK_BASE_URL: https://downloads.immortalwrt.org/${{ matrix.sdk_base }}/targets/${{ matrix.sdk_path }}
@@ -181,12 +87,6 @@ jobs:
             build-essential clang flex bison g++ gawk gettext git \
             libelf-dev libncurses-dev libssl-dev python3 python3-setuptools \
             rsync swig time unzip xsltproc zip zlib1g-dev zstd
-
-      - name: Setup Go
-        if: matrix.pkg_format == 'ipk'
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.27.1'
 
       - name: Locate SDK
         id: sdk
@@ -224,28 +124,27 @@ jobs:
           tar --zstd -xf "$archive" -C "$RUNNER_TEMP/sdk-root"
           echo "SDK_ROOT=$(find "$RUNNER_TEMP/sdk-root" -mindepth 1 -maxdepth 1 -type d -name 'immortalwrt-sdk-*' -print -quit)" >> "$GITHUB_ENV"
 
-      - name: Prepare package
+      - name: Prepare packages
         run: |
-          rm -rf "$SDK_ROOT/package/sing-box"
-          cp -a sing-box "$SDK_ROOT/package/sing-box"
+          rm -rf "$SDK_ROOT/package/hiddify-core"
+          cp -a hiddify-core "$SDK_ROOT/package/hiddify-core"
+          rm -rf "$SDK_ROOT/package/luci-app-homeproxy"
+          cp -a luci-app-homeproxy "$SDK_ROOT/package/luci-app-homeproxy"
 
       - name: Update and install feeds
-        if: matrix.pkg_format == 'apk'
-        run: |
-          "$SDK_ROOT/scripts/feeds" update -a
-          "$SDK_ROOT/scripts/feeds" install -a
-
-      - name: Replace OpenWrt Golang
-        if: matrix.pkg_format == 'ipk'
         run: |
           cd "$SDK_ROOT"
           ./scripts/feeds update -a
           ./scripts/feeds install -a
+
+      - name: Replace OpenWrt Golang
+        run: |
+          cd "$SDK_ROOT"
           rm -rf feeds/packages/lang/golang
-          git clone --depth=1 -b 26.x https://github.com/sbwml/packages_lang_golang feeds/packages/lang/golang
+          git clone --depth=1 -b 27.x https://github.com/sbwml/packages_lang_golang.git feeds/packages/lang/golang
           ./scripts/feeds install -f golang
 
-      - name: Configure only Sing-Box
+      - name: Configure packages
         run: |
           cat > "$SDK_ROOT/.config" <<EOF
           CONFIG_TARGET_${{ matrix.target }}=y
@@ -253,41 +152,67 @@ jobs:
           CONFIG_TARGET_MULTI_PROFILE=y
           CONFIG_DEVEL=y
           CONFIG_BUILD_LOG=y
-          $( [[ "${{ matrix.pkg_format }}" == "ipk" ]] && echo "CONFIG_PACKAGE_golang=y" )
-          CONFIG_PACKAGE_sing-box=m
+          CONFIG_PACKAGE_golang=y
+          CONFIG_PACKAGE_hiddify-core=m
+          CONFIG_PACKAGE_luci-app-homeproxy=m
+          CONFIG_PACKAGE_luci-i18n-homeproxy-zh-cn=m
           EOF
 
           make -C "$SDK_ROOT" defconfig
 
-      - name: Compile only Sing-Box
+      - name: Compile packages
         run: |
-          make -C "$SDK_ROOT" package/sing-box/clean
-          make -C "$SDK_ROOT" -j"$(nproc)" package/sing-box/compile || \
-            make -C "$SDK_ROOT" -j1 package/sing-box/compile V=s
+          make -C "$SDK_ROOT" package/hiddify-core/clean
+          make -C "$SDK_ROOT" package/luci-app-homeproxy/clean
+          make -C "$SDK_ROOT" -j"$(nproc)" \
+            package/hiddify-core/compile \
+            package/luci-app-homeproxy/compile || \
+            make -C "$SDK_ROOT" -j1 \
+              package/hiddify-core/compile \
+              package/luci-app-homeproxy/compile V=s
 
-      - name: Collect package
+      - name: Collect packages
         env:
           ARCH_SUFFIX: ${{ matrix.arch_suffix }}
           PKG_FORMAT: ${{ matrix.pkg_format }}
         run: |
           mkdir -p "$RUNNER_TEMP/output"
-          found=0
+          hiddify_found=0
+          luci_found=0
+          i18n_found=0
 
           if [[ "$PKG_FORMAT" == "apk" ]]; then
             while IFS= read -r -d '' apk; do
               metadata="$("$SDK_ROOT/staging_dir/host/bin/apk" adbdump "$apk")"
               name="$(awk '/^  name: / { sub(/^  name: /, ""); print; exit }' <<< "$metadata")"
 
-              if [[ "$name" == "sing-box" ]]; then
+              if [[ "$name" == "hiddify-core" ]]; then
                 base="$(basename "$apk")"
-                version_part="${base#sing-box-}"
+                version_part="${base#hiddify-core-}"
                 version_part="${version_part%.apk}"
-                cp -p "$apk" "$RUNNER_TEMP/output/sing-box_${ARCH_SUFFIX}-${version_part}.apk"
-                found=$((found + 1))
+                cp -p "$apk" "$RUNNER_TEMP/output/hiddify-core_${ARCH_SUFFIX}-${version_part}.apk"
+                hiddify_found=$((hiddify_found + 1))
+              elif [[ "$name" == "luci-app-homeproxy" ]]; then
+                base="$(basename "$apk")"
+                version_part="${base#luci-app-homeproxy-}"
+                version_part="${version_part%.apk}"
+                cp -p "$apk" "$RUNNER_TEMP/output/luci-app-homeproxy_${version_part}.apk"
+                luci_found=$((luci_found + 1))
+              elif [[ "$name" == "luci-i18n-homeproxy-zh-cn" ]]; then
+                base="$(basename "$apk")"
+                version_part="${base#luci-i18n-homeproxy-zh-cn-}"
+                version_part="${version_part%.apk}"
+                cp -p "$apk" "$RUNNER_TEMP/output/luci-i18n-homeproxy-zh-cn_${version_part}.apk"
+                i18n_found=$((i18n_found + 1))
               fi
-            done < <(find "$SDK_ROOT/bin" -type f -name 'sing-box-*.apk' -print0)
+            done < <(find "$SDK_ROOT/bin" -type f \
+              \( -name 'hiddify-core-*.apk' \
+                 -o -name 'luci-app-homeproxy-*.apk' \
+                 -o -name 'luci-i18n-homeproxy-zh-cn-*.apk' \) -print0)
 
-            [[ "$found" -eq 1 ]]
+            [[ "$hiddify_found" -eq 1 ]]
+            [[ "$luci_found" -ge 1 ]]
+            [[ "$i18n_found" -ge 1 ]]
           else
             while IFS= read -r -d '' ipk; do
               control_dir="$(mktemp -d)"
@@ -303,28 +228,45 @@ jobs:
               name="$(awk -F': ' '/^Package:/ { print $2; exit }' "$control_dir/control" 2>/dev/null)"
               rm -rf "$control_dir"
 
-              if [[ "$name" == "sing-box" ]]; then
+              if [[ "$name" == "hiddify-core" ]]; then
                 base="$(basename "$ipk")"
-                version_part="${base#sing-box_}"
+                version_part="${base#hiddify-core_}"
                 version_part="${version_part%%_*}"
-                cp -p "$ipk" "$RUNNER_TEMP/output/sing-box_${ARCH_SUFFIX}-${version_part}.ipk"
-                found=$((found + 1))
+                cp -p "$ipk" "$RUNNER_TEMP/output/hiddify-core_${ARCH_SUFFIX}-${version_part}.ipk"
+                hiddify_found=$((hiddify_found + 1))
+              elif [[ "$name" == "luci-app-homeproxy" ]]; then
+                base="$(basename "$ipk")"
+                version_part="${base#luci-app-homeproxy_}"
+                version_part="${version_part%%_*}"
+                cp -p "$ipk" "$RUNNER_TEMP/output/luci-app-homeproxy_${version_part}.ipk"
+                luci_found=$((luci_found + 1))
+              elif [[ "$name" == "luci-i18n-homeproxy-zh-cn" ]]; then
+                base="$(basename "$ipk")"
+                version_part="${base#luci-i18n-homeproxy-zh-cn_}"
+                version_part="${version_part%%_*}"
+                cp -p "$ipk" "$RUNNER_TEMP/output/luci-i18n-homeproxy-zh-cn_${version_part}.ipk"
+                i18n_found=$((i18n_found + 1))
               fi
-            done < <(find "$SDK_ROOT/bin" -type f -name 'sing-box_*.ipk' -print0)
+            done < <(find "$SDK_ROOT/bin" -type f \
+              \( -name 'hiddify-core_*.ipk' \
+                 -o -name 'luci-app-homeproxy_*.ipk' \
+                 -o -name 'luci-i18n-homeproxy-zh-cn_*.ipk' \) -print0)
 
-            [[ "$found" -ge 1 ]]
+            [[ "$hiddify_found" -ge 1 ]]
+            [[ "$luci_found" -ge 1 ]]
+            [[ "$i18n_found" -ge 1 ]]
           fi
 
-      - name: Upload package
+      - name: Upload packages
         uses: actions/upload-artifact@v4
         with:
-          name: sing-box-${{ matrix.pkg_format }}-${{ matrix.platform_name }}
+          name: homeproxy-${{ matrix.pkg_format }}-${{ matrix.platform_name }}
           path: ${{ runner.temp }}/output
           if-no-files-found: error
 
   release:
     name: Publish combined release
-    needs: [tag, build-homeproxy, build-singbox]
+    needs: [tag, build-homeproxy]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -337,7 +279,9 @@ jobs:
       - name: Flatten packages
         run: |
           mkdir -p "$RUNNER_TEMP/release"
-          find "$RUNNER_TEMP/artifacts" -type f -exec cp -t "$RUNNER_TEMP/release" {} +
+          find "$RUNNER_TEMP/artifacts" -type f -print0 | while IFS= read -r -d '' f; do
+            cp -f "$f" "$RUNNER_TEMP/release/"
+          done
 
           echo "=== SHA256SUMS (log only, not published to the release) ==="
           cd "$RUNNER_TEMP/release"
