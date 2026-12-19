@@ -1,0 +1,459 @@
+#!/usr/bin/env ucode
+'use strict';
+
+/*
+ * NeoHomeProxy — 节点组（homeproxy.group）管理接口
+ *
+ * 供内置 Dashboard 的「自定义节点组」卡片使用，通过 uhttpd CGI 访问：
+ *   GET  /cgi-bin/homeproxy-groups
+ *        返回 { ok, groups: [...], nodes: [...] }
+ *   POST /cgi-bin/homeproxy-groups
+ *        { action: "save", id?, label, enabled, group_type, nodes: [...], ...策略参数 }
+ *        { action: "delete", id }
+ *
+ * 配置写回 UCI 的 homeproxy.group 节（与 LuCI「客户端设置 → 节点组」共用同一份
+ * 数据），提交后后台触发 /etc/init.d/homeproxy reload 使新配置生效。
+ *
+ * 若 UCI 中配置了 dashboard_secret，则请求必须携带同值的密钥：
+ * Dashboard 会从浏览器本地存储中读取并放在 Authorization: Bearer <secret>
+ * 请求头里（也兼容 X-Homeproxy-Secret 请求头，供其他 Web 服务器使用）。
+ * 设置环境变量 HP_UCI_CONFIG 可覆盖配置名（仅用于测试）。
+ */
+
+import { stdin, stdout } from 'fs';
+import { cursor } from 'uci';
+
+const CONFIG = getenv('HP_UCI_CONFIG') || 'homeproxy';
+const METHOD = getenv('REQUEST_METHOD') || 'GET';
+
+const RELOAD_CMD = '/etc/init.d/homeproxy reload >/dev/null 2>&1 &';
+const SECRET_HEADER = 'HTTP_X_HOMEPROXY_SECRET';
+
+const GROUP_TYPES = [ 'urltest', 'fallback', 'balancer' ];
+const BALANCER_STRATEGIES = [ 'round-robin', 'lowest-delay', 'consistent-hashing', 'sticky-sessions', 'pool' ];
+
+/* 每个节点组按策略可能用到的选项，保存时先全部清除再写入当前策略的参数 */
+const STRATEGY_OPTIONS = [
+	'urltest_interval',
+	'urltest_tolerance',
+	'urltest_failover',
+	'urltest_interrupt_exist_connections',
+	'fallback_blacklist_timeout',
+	'balancer_strategy',
+	'balancer_interrupt_exist_connections'
+];
+
+const STATUS_TEXT = {
+	'200': 'OK',
+	'204': 'No Content',
+	'400': 'Bad Request',
+	'401': 'Unauthorized',
+	'404': 'Not Found',
+	'405': 'Method Not Allowed',
+	'500': 'Internal Server Error'
+};
+
+function respond(status, payload) {
+	const body = (payload == null) ? '' : sprintf('%J', payload);
+
+	printf('Status: %d %s\r\n', status, STATUS_TEXT['' + status] || 'OK');
+	printf('Content-Type: application/json; charset=utf-8\r\n');
+	printf('Content-Length: %d\r\n', length(body));
+	printf('Access-Control-Allow-Origin: *\r\n');
+	printf('Access-Control-Allow-Headers: Content-Type, Authorization, X-Homeproxy-Secret\r\n');
+	printf('Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n');
+	printf('Cache-Control: no-store\r\n');
+	printf('\r\n');
+
+	if (length(body))
+		stdout.write(body);
+
+	stdout.close();
+}
+
+function read_body() {
+	let remaining = +getenv('CONTENT_LENGTH') || 0;
+	let chunks = [];
+
+	while (remaining > 0) {
+		const chunk = stdin.read(min(remaining, 4096));
+
+		if (chunk == null)
+			break;
+
+		push(chunks, chunk);
+		remaining -= length(chunk);
+	}
+
+	return join('', chunks);
+}
+
+function text(value) {
+	if (value == null)
+		return '';
+
+	return trim('' + value);
+}
+
+function to_flag(value, fallback) {
+	if (value == null)
+		return fallback ? '1' : '0';
+
+	if (value === true || value === 1 || value === '1' || value === 'true')
+		return '1';
+
+	return '0';
+}
+
+function normalize_list(value) {
+	if (type(value) === 'array')
+		return value;
+
+	if (value == null || value === '')
+		return [];
+
+	return [ value ];
+}
+
+/* 与 LuCI 节点列表里的显示名保持一致：[类型] 名称或地址:端口 */
+function node_display_name(sec) {
+	const ntype = text(sec.type);
+	const label = text(sec.label);
+	const address = text(ntype === 'direct' ? (sec.override_address || sec.address) : sec.address);
+	const port = text(ntype === 'direct' ? (sec.override_port || sec.port) : sec.port);
+	const name = length(label) ? label : (length(address) ? address + ':' + port : sec['.name']);
+
+	return sprintf('[%s] %s', length(ntype) ? ntype : 'node', name);
+}
+
+/* 与 homeproxy.uc 中应用规则标签的命名方式保持一致 */
+function rule_label(sec) {
+	return text(sec.custom_service_name) || text(sec.source) || sec['.name'];
+}
+
+function request_secret() {
+	/*
+	 * uhttpd 只把固定的几个请求头透传给 CGI（不包含自定义的
+	 * X-Homeproxy-Secret），但 HTTP_AUTHORIZATION 会透传，所以
+	 * Dashboard 通过 Authorization: Bearer <secret> 传递密钥。
+	 */
+	const auth = getenv('HTTP_AUTHORIZATION') || '';
+
+	if (length(auth) > 7 && substr(auth, 0, 7) === 'Bearer ')
+		return substr(auth, 7);
+
+	if (length(auth))
+		return auth;
+
+	return getenv(SECRET_HEADER) || '';
+}
+
+function authorized(uci) {
+	const expected = text(uci.get(CONFIG, 'config', 'dashboard_secret'));
+
+	if (!length(expected))
+		return true;
+
+	return request_secret() === expected;
+}
+
+function collect_snapshot(uci) {
+	const nodes = [];
+	const node_ids = {};
+
+	uci.foreach(CONFIG, 'node', (sec) => {
+		push(nodes, {
+			id: sec['.name'],
+			name: node_display_name(sec),
+			type: text(sec.type)
+		});
+		node_ids[sec['.name']] = true;
+	});
+
+	const rules = [];
+	uci.foreach(CONFIG, 'app_rule', (sec) => {
+		push(rules, {
+			node: text(sec.node),
+			label: rule_label(sec)
+		});
+	});
+
+	const groups = [];
+	uci.foreach(CONFIG, 'group', (sec) => {
+		const label = text(sec.label);
+
+		const used_by = [];
+		if (length(label)) {
+			const ref = 'group:' + label;
+
+			for (let r in rules)
+				if (r.node === ref)
+					push(used_by, r.label);
+		}
+
+		const members = [];
+		for (let id in normalize_list(sec.nodes))
+			if ((id in node_ids) && !(id in members))
+				push(members, id);
+
+		const gtype = (sec.group_type === 'fallback' || sec.group_type === 'balancer')
+			? sec.group_type : 'urltest';
+
+		push(groups, {
+			id: sec['.name'],
+			label: label,
+			enabled: sec.enabled !== '0',
+			group_type: gtype,
+			nodes: members,
+			urltest_interval: text(sec.urltest_interval),
+			urltest_tolerance: text(sec.urltest_tolerance),
+			urltest_failover: sec.urltest_failover === '1',
+			urltest_interrupt_exist_connections: sec.urltest_interrupt_exist_connections === '1',
+			fallback_blacklist_timeout: text(sec.fallback_blacklist_timeout),
+			balancer_strategy: text(sec.balancer_strategy) || 'round-robin',
+			balancer_interrupt_exist_connections: sec.balancer_interrupt_exist_connections === '1',
+			used_by: used_by
+		});
+	});
+
+	return { nodes: nodes, groups: groups };
+}
+
+function parse_uint(value, name, errors) {
+	const s = text(value);
+
+	if (!length(s))
+		return '';
+
+	if (!match(s, /^[0-9]+$/) || length(s) > 9) {
+		push(errors, sprintf('%s 必须是非负整数', name));
+		return '';
+	}
+
+	return '' + int(s);
+}
+
+function trigger_reload() {
+	system(RELOAD_CMD);
+}
+
+function delete_group(uci, payload) {
+	const id = text(payload.id);
+
+	if (!length(id))
+		return [ 404, { ok: false, error: '节点组不存在' } ];
+
+	const existing = uci.get_all(CONFIG, id);
+
+	if (type(existing) !== 'object' || existing['.type'] !== 'group')
+		return [ 404, { ok: false, error: '节点组不存在' } ];
+
+	uci.delete(CONFIG, id);
+
+	if (uci.commit(CONFIG) !== true)
+		return [ 500, { ok: false, error: '保存配置失败' } ];
+
+	trigger_reload();
+
+	return [ 200, { ok: true, reloading: true } ];
+}
+
+function save_group(uci, payload) {
+	const errors = [];
+	const raw_id = text(payload.id);
+	let id = '';
+	let old_label = '';
+
+	if (length(raw_id)) {
+		const existing = uci.get_all(CONFIG, raw_id);
+
+		if (type(existing) !== 'object' || existing['.type'] !== 'group')
+			return [ 404, { ok: false, error: '节点组不存在' } ];
+
+		id = raw_id;
+		old_label = text(existing.label);
+	}
+
+	/* 组名：必填、唯一，路由规则通过 group:<组名> 引用它 */
+	const label = text(payload.label);
+
+	if (!length(label))
+		push(errors, '请填写节点组名称');
+	else if (length(label) > 64)
+		push(errors, '节点组名称不能超过 64 个字符');
+	else if (match(label, /[[:cntrl:]]/))
+		push(errors, '节点组名称包含非法字符');
+	else {
+		let duplicate = false;
+
+		uci.foreach(CONFIG, 'group', (sec) => {
+			if (sec['.name'] !== id && text(sec.label) === label)
+				duplicate = true;
+		});
+
+		if (duplicate)
+			push(errors, sprintf('节点组名称「%s」已存在', label));
+	}
+
+	/* 策略类型 */
+	let gtype = text(payload.group_type) || 'urltest';
+
+	if (!(gtype in GROUP_TYPES)) {
+		push(errors, '未知的节点组策略');
+		gtype = 'urltest';
+	}
+
+	/* 成员节点：必须都是已配置的 node 节，且至少保留一个 */
+	const members = [];
+	const raw_nodes = (type(payload.nodes) === 'array') ? payload.nodes : [];
+
+	for (let raw in raw_nodes) {
+		const nid = text(raw);
+
+		if (!length(nid) || (nid in members))
+			continue;
+
+		const nsec = uci.get_all(CONFIG, nid);
+
+		if (type(nsec) === 'object' && nsec['.type'] === 'node')
+			push(members, nid);
+	}
+
+	if (!length(members))
+		push(errors, '请至少选择一个节点');
+
+	/* 策略参数 */
+	const interval = parse_uint(payload.urltest_interval, '测试间隔', errors);
+	const tolerance = parse_uint(payload.urltest_tolerance, '测试容差', errors);
+	const blacklist = parse_uint(payload.fallback_blacklist_timeout, '熔断时间', errors);
+
+	let balancer_strategy = text(payload.balancer_strategy) || 'round-robin';
+
+	if (!(balancer_strategy in BALANCER_STRATEGIES)) {
+		push(errors, '未知的负载均衡策略');
+		balancer_strategy = 'round-robin';
+	}
+
+	if (length(errors))
+		return [ 400, { ok: false, error: join('；', errors) } ];
+
+	/* 新建 UCI 节 */
+	if (!length(id)) {
+		id = uci.add(CONFIG, 'group');
+
+		if (type(id) !== 'string' || !length(id))
+			return [ 500, { ok: false, error: '无法创建 UCI 配置节' } ];
+	}
+
+	for (let opt in STRATEGY_OPTIONS)
+		uci.delete(CONFIG, id, opt);
+
+	uci.set(CONFIG, id, 'enabled', to_flag(payload.enabled, true));
+	uci.set(CONFIG, id, 'label', label);
+	uci.set(CONFIG, id, 'group_type', gtype);
+	uci.set(CONFIG, id, 'nodes', members);
+
+	if (gtype === 'urltest') {
+		if (length(interval))
+			uci.set(CONFIG, id, 'urltest_interval', interval);
+
+		if (length(tolerance))
+			uci.set(CONFIG, id, 'urltest_tolerance', tolerance);
+
+		if (to_flag(payload.urltest_failover) === '1')
+			uci.set(CONFIG, id, 'urltest_failover', '1');
+
+		if (to_flag(payload.urltest_interrupt_exist_connections) === '1')
+			uci.set(CONFIG, id, 'urltest_interrupt_exist_connections', '1');
+	}
+	else if (gtype === 'fallback') {
+		if (length(blacklist))
+			uci.set(CONFIG, id, 'fallback_blacklist_timeout', blacklist);
+	}
+	else {
+		uci.set(CONFIG, id, 'balancer_strategy', balancer_strategy);
+
+		if (to_flag(payload.balancer_interrupt_exist_connections) === '1')
+			uci.set(CONFIG, id, 'balancer_interrupt_exist_connections', '1');
+	}
+
+	/* 组名改名时同步更新引用该组的应用规则，避免规则悄悄退回主节点 */
+	if (length(old_label) && old_label !== label) {
+		const old_ref = 'group:' + old_label;
+		const new_ref = 'group:' + label;
+
+		uci.foreach(CONFIG, 'app_rule', (sec) => {
+			if (text(sec.node) === old_ref)
+				uci.set(CONFIG, sec['.name'], 'node', new_ref);
+		});
+	}
+
+	if (uci.commit(CONFIG) !== true)
+		return [ 500, { ok: false, error: '保存配置失败' } ];
+
+	trigger_reload();
+
+	return [ 200, { ok: true, id: id, reloading: true } ];
+}
+
+function main() {
+	if (METHOD === 'OPTIONS') {
+		respond(204, null);
+		return;
+	}
+
+	if (METHOD !== 'GET' && METHOD !== 'POST') {
+		respond(405, { ok: false, error: 'Method Not Allowed' });
+		return;
+	}
+
+	const uci = cursor();
+	uci.load(CONFIG);
+
+	if (!authorized(uci)) {
+		respond(401, { ok: false, error: '密钥校验失败，请检查面板中填写的 Secret 是否与 HomeProxy 一致' });
+		return;
+	}
+
+	if (METHOD === 'GET') {
+		const snapshot = collect_snapshot(uci);
+
+		respond(200, {
+			ok: true,
+			groups: snapshot.groups,
+			nodes: snapshot.nodes
+		});
+		return;
+	}
+
+	const body = read_body();
+	let payload = null;
+
+	if (length(body)) {
+		try {
+			payload = json(body);
+		}
+		catch (e) {
+			payload = null;
+		}
+	}
+
+	if (type(payload) !== 'object') {
+		respond(400, { ok: false, error: '请求体不是有效的 JSON 对象' });
+		return;
+	}
+
+	const action = text(payload.action) || 'save';
+	let result;
+
+	if (action === 'delete')
+		result = delete_group(uci, payload);
+	else if (action === 'save')
+		result = save_group(uci, payload);
+	else
+		result = [ 400, { ok: false, error: '未知的操作' } ];
+
+	respond(result[0], result[1]);
+}
+
+main();
