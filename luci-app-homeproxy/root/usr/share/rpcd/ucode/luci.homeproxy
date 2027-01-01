@@ -613,7 +613,8 @@ const methods = {
 
 			const content = trim(readfile(versionfile) || '');
 
-			if (type === 'dashboard') {
+			if (type === 'dashboard' || type === 'china_ip4' || type === 'china_ip6') {
+				/* china_ip*.ver may carry extra source pins on later lines */
 				const lines = split(content, /\r?\n/);
 				return { version: trim(lines[0] || ''), error: error() };
 			}

@@ -7,7 +7,7 @@
 
 'use strict';
 
-import { readfile, writefile } from 'fs';
+import { readfile, writefile, stat } from 'fs';
 import { isnan } from 'math';
 import { connect } from 'ubus';
 import { cursor } from 'uci';
@@ -66,6 +66,20 @@ const app_rule_urls = {
 	ai_noncn: {
 		domain: 'https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo/geosite/category-ai-!cn.srs'
 	}
+};
+
+/* Local rule set files bundled with the package (resources directory).
+   When present they take precedence over the remote upstream URL so the
+   router does not depend on GitHub/jsDelivr being reachable at start. */
+const app_rule_files = {
+	youtube: { domain: 'geosite_youtube.srs' },
+	tiktok: { domain: 'geosite_tiktok.srs' },
+	telegram: { domain: 'geosite_telegram.srs', ip: 'geoip_telegram.srs' },
+	twitter: { domain: 'geosite_twitter.srs', ip: 'geoip_twitter.srs' },
+	google: { domain: 'geosite_google.srs', ip: 'geoip_google.srs' },
+	cloudflare: { domain: 'geosite_cloudflare.srs', ip: 'geoip_cloudflare.srs' },
+	github: { domain: 'geosite_github.srs' },
+	ai_noncn: { domain: 'geosite_ai_noncn.srs' }
 };
 
 let routing_mode = uci.get(uciconfig, ucimain, 'routing_mode') || 'bypass_mainland_china';
@@ -1130,6 +1144,32 @@ function rule_set_defined(tag) {
 	return false;
 }
 
+function push_rule_set(tag, format, url, local_file) {
+	if (rule_set_defined(tag))
+		return;
+
+	if (!isEmpty(local_file)) {
+		const path = HP_DIR + '/resources/' + local_file;
+
+		if (stat(path)) {
+			push(config.route.rule_set, {
+				type: 'local',
+				tag,
+				format,
+				path
+			});
+			return;
+		}
+	}
+
+	push(config.route.rule_set, {
+		type: 'remote',
+		tag,
+		format,
+		url
+	});
+}
+
 function add_node_outbound(id) {
 	if (isEmpty(id) || outbound_tag_defined(node_out_tag(id)))
 		return;
@@ -1426,16 +1466,8 @@ if (!isEmpty(main_node)) {
 		const base_tag = 'app-rule-' + app_rule_label(cfg);
 		let domain_tags = [], all_tags = [];
 
-		const add_remote = (tag, format, url) => {
-			if (rule_set_defined(tag))
-				return;
-
-			push(config.route.rule_set, {
-				type: 'remote',
-				tag,
-				format,
-				url
-			});
+		const add_remote = (tag, format, url, local_file) => {
+			push_rule_set(tag, format, url, local_file);
 		};
 
 		if (cfg.source === 'custom') {
@@ -1493,17 +1525,19 @@ if (!isEmpty(main_node)) {
 			if (isEmpty(urls))
 				return;
 
+			const files = app_rule_files[cfg.source] || {};
+
 			if (!isEmpty(urls.domain)) {
 				const tag = base_tag + '-domain';
 				push(domain_tags, tag);
 				push(all_tags, tag);
-				add_remote(tag, 'binary', urls.domain);
+				add_remote(tag, 'binary', urls.domain, files.domain);
 			}
 
 			if (!isEmpty(urls.ip)) {
 				const tag = base_tag + '-ip';
 				push(all_tags, tag);
-				add_remote(tag, 'binary', urls.ip);
+				add_remote(tag, 'binary', urls.ip, files.ip);
 			}
 		}
 
@@ -1535,24 +1569,15 @@ if (!isEmpty(main_node)) {
 	});
 
 	if (routing_mode === 'bypass_mainland_china') {
-		push(config.route.rule_set, {
-			type: 'remote',
-			tag: 'geoip-cn',
-			format: 'binary',
-			url: 'https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo/geoip/cn.srs'
-		});
-		push(config.route.rule_set, {
-			type: 'remote',
-			tag: 'geosite-cn',
-			format: 'binary',
-			url: 'https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo/geosite/cn.srs'
-		});
-		push(config.route.rule_set, {
-			type: 'remote',
-			tag: 'geosite-noncn',
-			format: 'binary',
-			url: 'https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo/geosite/geolocation-!cn.srs'
-		});
+		push_rule_set('geoip-cn', 'binary',
+			'https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo/geoip/cn.srs',
+			'geoip_cn.srs');
+		push_rule_set('geosite-cn', 'binary',
+			'https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo/geosite/cn.srs',
+			'geosite_cn.srs');
+		push_rule_set('geosite-noncn', 'binary',
+			'https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo/geosite/geolocation-!cn.srs',
+			'geosite_noncn.srs');
 
 		/*
 		 * The firewall no longer returns China IPs, the core has to split the

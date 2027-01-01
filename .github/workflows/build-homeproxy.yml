@@ -146,6 +146,9 @@ jobs:
 
           test -f "$RUNNER_TEMP/extracted/etc/config/homeproxy"
           test -f "$RUNNER_TEMP/extracted/etc/homeproxy/scripts/generate_client.uc"
+          test -s "$RUNNER_TEMP/extracted/etc/homeproxy/resources/geosite_cn.srs"
+          test -s "$RUNNER_TEMP/extracted/etc/homeproxy/resources/geosite_noncn.srs"
+          test -s "$RUNNER_TEMP/extracted/etc/homeproxy/resources/geoip_cn.srs"
           test -f "$RUNNER_TEMP/extracted/etc/homeproxy/dashboard/index.html"
           test -f "$RUNNER_TEMP/extracted/www/luci-static/resources/view/homeproxy/client.js"
           test -f "$RUNNER_TEMP/extracted/usr/lib/lua/luci/i18n/homeproxy.zh-cn.lmo"

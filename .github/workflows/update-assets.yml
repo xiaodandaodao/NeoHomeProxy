@@ -37,9 +37,9 @@ jobs:
           git fetch origin "$PACKAGE_BRANCH"
           git reset --hard "origin/$PACKAGE_BRANCH"
 
-      - name: 更新规则（china_ip4 / china_ip6）
+      - name: 更新规则（china_ip4 / china_ip6 / geodata）
         id: resources
-        run: .github/scripts/update-homeproxy-resources.sh china_ip4 china_ip6
+        run: .github/scripts/update-homeproxy-resources.sh china_ip4 china_ip6 geodata
 
       - name: 更新面板（dashboard）
         id: dashboard
@@ -79,9 +79,14 @@ jobs:
           dash="$HP_DIR/dashboard"
 
           for name in china_ip4 china_ip6; do
-            commit_one china_ip "$(cat "$res/$name.ver" 2>/dev/null || echo unknown)" \
+            commit_one china_ip "$(sed -n '1p' "$res/$name.ver" 2>/dev/null || echo unknown)" \
               "$res/$name.txt" "$res/$name.ver"
           done
+
+          if [[ -s "$res/geodata.ver" ]]; then
+            commit_one geodata "$(sed -n '1p' "$res/geodata.ver")" \
+              "$res/geodata.ver" "$res"/*.srs
+          fi
 
           commit_one dashboard \
             "$(sed -n '1p' "$dash/dashboard.ver" 2>/dev/null || echo unknown)" \

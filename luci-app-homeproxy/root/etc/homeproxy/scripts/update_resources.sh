@@ -45,7 +45,7 @@ check_list_update() {
 		return 1
 	fi
 
-	local local_list_ver="$(cat "$RESOURCES_DIR/$listtype.ver" 2>"/dev/null" || echo "NOT FOUND")"
+	local local_list_ver="$(sed -n "1p" "$RESOURCES_DIR/$listtype.ver" 2>"/dev/null" || echo "NOT FOUND")"
 	if [ "$local_list_ver" = "$list_ver" ]; then
 		log "[$(to_upper "$listtype")] Current version: $list_ver."
 		log "[$(to_upper "$listtype")] You're already at the latest version."
@@ -157,10 +157,10 @@ check_dashboard_update() {
 
 case "$1" in
 "china_ip4")
-	check_list_update "$1" "1715173329/IPCIDR-CHINA" "master" "ipv4.txt"
+	check_list_update "$1" "xiaodandaodao/NeoHomeProxy" "main" "luci-app-homeproxy/root/etc/homeproxy/resources/china_ip4.txt"
 	;;
 "china_ip6")
-	check_list_update "$1" "1715173329/IPCIDR-CHINA" "master" "ipv6.txt"
+	check_list_update "$1" "xiaodandaodao/NeoHomeProxy" "main" "luci-app-homeproxy/root/etc/homeproxy/resources/china_ip6.txt"
 	;;
 "dashboard")
 	check_dashboard_update

@@ -50,8 +50,24 @@ Dashboard 时自动保留并重新注入 `index.html`），通过 uhttpd 的 CGI
 `homeproxy.group` 配置。配置了 Dashboard 密钥（`homeproxy.config.dashboard_secret`）时，插件会把面板
 中保存的 Secret 通过 `Authorization: Bearer` 头带给 CGI 校验；CGI 需要 uhttpd 的 `/cgi-bin` 前缀（ImmortalWrt 默认已开）。
 
+## 分流数据
+
+包内自带分流数据，启动时不依赖 GitHub / CDN 在线拉取：
+
+- **国内 IP 数据**：`resources/china_ip4.txt`、`china_ip6.txt`。由
+  [1715173329/IPCIDR-CHINA](https://github.com/1715173329/IPCIDR-CHINA) 与
+  [gaoyifan/china-operator-ip](https://github.com/gaoyifan/china-operator-ip)
+  两份大陆路由数据取并集后最小化聚合（仅大陆，不含港澳台）。
+- **国内/海外规则集**：`resources/*.srs`，取自
+  [MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat) `sing` 分支，
+  包括 `geoip_cn`、`geosite_cn`、`geosite_noncn`（海外域名）以及应用分流用到的
+  `youtube` / `tiktok` / `telegram` / `twitter` / `google` / `cloudflare` / `github` / `ai_noncn`。
+  `generate_client.uc` 优先使用本地文件（`type: local`），文件缺失时才回退到在线 URL。
+- **自动更新**：`.github/workflows/update-assets.yml` 每周日同步上述数据并提交，
+  版本记录在 `china_ip4.ver`、`china_ip6.ver`（首行展示版本，后两行记录两个来源的提交）与 `geodata.ver`。
+
 ## 说明
 
-相对上游的差异集中在节点组，其余功能与界面保持一致。内核随本仓库一并发布，无需另装 sing-box。
+相对上游的差异集中在节点组与内置分流数据，其余功能与界面保持一致。内核随本仓库一并发布，无需另装 sing-box。
 
 以 GPL-2.0 发布，详见 [LICENSE](LICENSE)。
