@@ -37,9 +37,14 @@ start_service() {
 	mkdir -p "$RUN_DIR"
 
 	# hiddify-core does not ship a service account, create a dedicated one (not shared with other sing-box based plugins).
-	if ! id -u hiddify-core >"/dev/null" 2>&1; then
+	# Minimal firmwares may lack addgroup/adduser, the service still runs as root without ujail in that case.
+	local hp_owner=""
+	if id -u hiddify-core >"/dev/null" 2>&1; then
+		hp_owner="hiddify-core:hiddify-core"
+	elif command -v addgroup >"/dev/null" 2>&1 && command -v adduser >"/dev/null" 2>&1; then
 		addgroup -S hiddify-core 2>"/dev/null"
 		adduser -S -G hiddify-core -H -s /sbin/nologin hiddify-core 2>"/dev/null"
+		id -u hiddify-core >"/dev/null" 2>&1 && hp_owner="hiddify-core:hiddify-core"
 	fi
 
 	ucode -S "$HP_DIR/scripts/cleanup_urltest.uc" >>"$LOG_PATH" 2>&1
@@ -72,7 +77,7 @@ start_service() {
 
 	if [ "$tailscale_enabled" = "1" ]; then
 		mkdir -p "$HP_DIR/tailscale/taildrop"
-		chown -R hiddify-core:hiddify-core "$HP_DIR/tailscale" 2>"/dev/null"
+		[ -z "$hp_owner" ] || chown -R "$hp_owner" "$HP_DIR/tailscale" 2>"/dev/null"
 	fi
 
 	if [ "$outbound_node" != "nil" ] || [ "$tailscale_enabled" = "1" ]; then
@@ -89,7 +94,7 @@ start_service() {
 		if grep -q '"cache_file"' "$RUN_DIR/hiddify-core-c.json"; then
 			mkdir -p "$HP_DIR/cache"
 			[ -e "$HP_DIR/cache/cache.db" ] || touch "$HP_DIR/cache/cache.db"
-			chown -R hiddify-core:hiddify-core "$HP_DIR/cache" 2>"/dev/null"
+			[ -z "$hp_owner" ] || chown -R "$hp_owner" "$HP_DIR/cache" 2>"/dev/null"
 		fi
 
 		local auto_update auto_update_time
@@ -237,7 +242,7 @@ start_service() {
 		mkdir -p "$HP_DIR/certs"
 	fi
 
-	chown -R hiddify-core:hiddify-core "$RUN_DIR"
+	[ -z "$hp_owner" ] || chown -R "$hp_owner" "$RUN_DIR"
 
 	ucode "$HP_DIR/scripts/firewall_pre.uc"
 	[ "$outbound_node" = "nil" ] || utpl -S "$HP_DIR/scripts/firewall_post.ut" > "$RUN_DIR/fw4_post.nft"
